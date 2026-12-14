@@ -37,15 +37,17 @@ irm https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.ps
 php arranger require vendor/package
 ```
 
-## Pin a different version
+## Install a specific release
 
-The examples set `ARRANGER_VERSION=main` explicitly so they work with both the current published installer and newer versions. To pin the published `v0.1.0` release, run:
+Choose a release tag from the [Arranger tags page](https://github.com/feluqa/arranger/tags). Use the exact tag, including its `v` prefix, in both the installer URL and `ARRANGER_VERSION`. For example, to install `v0.1.0` with `curl`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/tags/v0.1.0/install.sh | ARRANGER_VERSION=v0.1.0 sh
 ```
 
 In PowerShell, set `$env:ARRANGER_VERSION = 'v0.1.0'` before piping the `refs/tags/v0.1.0/install.ps1` URL to `iex`.
+
+Replace `v0.1.0` in these commands with the tag of the release you want. The unpinned installer examples above use the current `main` branch.
 
 ## Manual installation
 

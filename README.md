@@ -43,6 +43,14 @@ irm https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.ps
 php arranger
 ```
 
+To install a specific release, choose its tag from the [Arranger tags page](https://github.com/feluqa/arranger/tags) and use that tag in both the installer URL and `ARRANGER_VERSION`. For example, to install `v0.1.0`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/tags/v0.1.0/install.sh | ARRANGER_VERSION=v0.1.0 sh
+```
+
+See the [installation guide](docs/installation.md) for the `wget` and PowerShell commands.
+
 ## Documentation
 
 * [Installation](docs/installation.md)
