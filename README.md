@@ -2,30 +2,11 @@
 	<img src="art/arranger-banner.png" alt="Feluqa Arranger Banner">
 </p>
 
-## About Arranger
-
 Arranger is a lightweight, single-file PHP dependency manager for projects that use Composer packages. It can read Composer-style metadata without requiring Composer itself.
 
-* **Small and explicit:** keep `arranger` in your project and choose the dependencies you need.
-* **Composer ecosystem:** install packages from Packagist or Git and generate an autoloader.
-* **Profileable:** measure install time with built-in profiling.
-* **Safer installs:** check Packagist security advisories and ask before trusting unlisted packages.
+## Installation
 
-Arranger is an early project and a focused alternative for small PHP sites and landing pages. It is not a drop-in replacement for Composer.
-
-Requires PHP 8.3 or newer and a network client (`curl` or `wget`). Arranger extracts package archives with PHP's `ZipArchive` extension when available, or falls back to a streaming PHP extractor using `ext-zlib`; the default extraction limit is 1 GiB and can be changed with `max_archive_bytes` in `config/arranger.php`. Git is only needed for Git-based dependencies; ordinary Packagist ZIP installs do not need it. Run `php arranger php check` to compare your runtime with the latest PHP.net release for its branch and see which release branches PHP.net still maintains.
-
-Arranger uses one project manifest: if `composer.json` exists, Arranger reads and updates it directly. Otherwise, it creates `dependencies.php.json`. It never mirrors requirements into both files. Arranger-specific paths use the same `extra.arranger.paths` structure in either manifest.
-
-## Arranger CLI
-
-Run `./arranger` to see the available commands and configuration:
-
-<p align="center">
-	<img src="art/arranger-cli-help.png" alt="Arranger command-line help showing its commands and configuration" width="1000">
-</p>
-
-## How to get Arranger into your project
+Requires PHP 8.3 or newer and a network client (`curl` or `wget`).
 
 Run an installer from your project's root. Use `curl` or `wget` on macOS/Linux, or PowerShell on Windows. The [installation guide](docs/installation.md) covers pinned versions, Git Bash/WSL, and manual installation.
 
@@ -51,6 +32,8 @@ irm https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.ps
 php arranger
 ```
 
+### Specific release
+
 To install a specific release, choose its tag from the [Arranger tags page](https://github.com/feluqa/arranger/tags) and use that tag in both the installer URL and `ARRANGER_VERSION`. For example, to install `v0.2.0`:
 
 ```sh
@@ -58,6 +41,14 @@ curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/tags/v0.2.0/in
 ```
 
 See the [installation guide](docs/installation.md) for the `wget` and PowerShell commands.
+
+## Arranger CLI
+
+Run `./arranger` to see the available commands and configuration:
+
+<p align="center">
+	<img src="art/arranger-cli-help.png" alt="Arranger command-line help showing its commands and configuration" width="1000">
+</p>
 
 ## Documentation
 
@@ -68,6 +59,23 @@ See the [installation guide](docs/installation.md) for the `wget` and PowerShell
 * [Security](docs/security.md)
 * [Profiling](docs/profiling.md)
 * [Running the tests](docs/testing.md)
+
+## About Arranger
+
+* **Small and explicit:** keep `arranger` in your project and choose the dependencies you need.
+* **Composer ecosystem:** install packages from Packagist or Git and generate an autoloader.
+* **Profileable:** measure install time with built-in profiling.
+* **Safer installs:** check Packagist security advisories and ask before trusting unlisted packages.
+
+Arranger is an early project and a focused alternative for small PHP sites and landing pages. It is not a drop-in replacement for Composer.
+
+### Runtime details
+
+Arranger extracts package archives with PHP's `ZipArchive` extension when available, or falls back to a streaming PHP extractor using `ext-zlib`; the default extraction limit is 1 GiB and can be changed with `max_archive_bytes` in `config/arranger.php`. Git is only needed for Git-based dependencies; ordinary Packagist ZIP installs do not need it. Run `php arranger php check` to compare your runtime with the latest PHP.net release for its branch and see which release branches PHP.net still maintains.
+
+### Project manifest
+
+Arranger uses one project manifest: if `composer.json` exists, Arranger reads and updates it directly. Otherwise, it creates `dependencies.php.json`. It never mirrors requirements into both files. Arranger-specific paths use the same `extra.arranger.paths` structure in either manifest.
 
 ## Feedback
 
