@@ -113,11 +113,16 @@ function fetch(string $url, ?string $to = null): ?string {
 }
 
 /** Returns a useful hint for common DNS and connectivity failures. */
-function fetch_network_error_hint(): ?string {
+function fetch_network_error_hint(?string $url = null): ?string {
     $error = strtolower((string) ($GLOBALS['arranger_last_fetch_error'] ?? ''));
-    $url = (string) ($GLOBALS['arranger_last_fetch_url'] ?? '');
+    $url ??= (string) ($GLOBALS['arranger_last_fetch_url'] ?? '');
     $host = parse_url($url, PHP_URL_HOST);
     $host = is_string($host) ? $host : 'the remote host';
+    if (preg_match('~could not resolve host:\s*([^\s]+)~', $error, $match)) {
+        $host = rtrim($match[1], '.:,');
+    } elseif (preg_match('~failed to connect to\s+([^\s]+)~', $error, $match)) {
+        $host = rtrim($match[1], '.:,');
+    }
 
     if (preg_match('~curl:\s*\((5|6)\)|could not resolve|unable to resolve|name or service not known|temporary failure in name resolution~', $error)) {
         return "DNS lookup failed for $host. Check your internet connection and DNS, then retry.";
@@ -859,7 +864,13 @@ function sync(array $packages, string $tmp): void {
         $cmd = ['curl', '--parallel', '--parallel-immediate', '--parallel-max', '8', '-fsSL', '--connect-timeout', '4', '--max-time', '30', '--retry', '0', '-A', $ua];
         foreach ($downloads as $job) array_push($cmd, '--output', $job['zip'], '--url', $job['package']['url']);
         [$code] = sh($cmd, null, false);
-        if ($code !== 0) fail('one or more package downloads failed; check the network and GitHub rate limits');
+        if ($code !== 0) {
+            $GLOBALS['arranger_last_fetch_error'] = (string) ($GLOBALS['arranger_last_command_error'] ?? '');
+            $failedUrl = (string) (reset($downloads)['package']['url'] ?? '');
+            $hint = fetch_network_error_hint($failedUrl);
+            if ($hint !== null) fail("Cannot download packages: $hint");
+            fail('one or more package downloads failed; check the GitHub rate limit or the remote archive URL');
+        }
         foreach ($downloads as $name => $job) {
             if (!is_file($job['zip']) || filesize($job['zip']) === 0) {
                 fail("download failed for $name: empty archive");
