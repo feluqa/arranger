@@ -65,6 +65,10 @@ See the [installation guide](docs/installation.md) for the `wget` and PowerShell
 
 Arranger is evolving. Bug reports, compatibility requests, and feedback about whether this approach is useful alongside Composer are welcome in [GitHub Issues](https://github.com/feluqa/arranger/issues).
 
+## Maintainer releases
+
+Maintainers can run `./tag.sh` from a clean Arranger checkout. It fetches the latest release tag, asks for a patch, minor, or major bump, then confirms before creating and pushing the annotated tag. Git and a configured push remote (default: `origin`) are required.
+
 <p align="center">
 	<img src="art/arranger-logo.png" alt="Feluqa" width="420">
 </p>
