@@ -1,10 +1,18 @@
 # Installation
 
-Arranger is distributed as one PHP CLI file. Run an installer from the root of the PHP project you want to manage; it places the extensionless `arranger` command and its version metadata in the current directory. Arranger uses that working directory as the project root, like Composer.
+Arranger is distributed as one PHP CLI file. **By default, install it in the root of the PHP project you want to manage**, then run it from there just like Composer. The installer places the extensionless `arranger` command and its version metadata in the current directory. Arranger uses your current working directory as the project root and for `base_path()`.
 
 PHP 8.1 CLI, a network client (`curl` or `wget`), and `unzip` are required for Packagist archives. Git is required for Git-based dependencies. Composer is not required.
 
-## macOS and Linux
+## Default: project root
+
+First move to the directory of the project you want to manage:
+
+```sh
+cd /path/to/my-php-project
+```
+
+### macOS and Linux
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.sh | sh
@@ -20,9 +28,10 @@ php arranger require vendor/package
 
 The POSIX installer also works in Windows Git Bash and WSL.
 
-## Windows PowerShell
+### Windows PowerShell
 
 ```powershell
+Set-Location C:\path\to\my-php-project
 irm https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.ps1 | iex
 php arranger require vendor/package
 ```
@@ -49,21 +58,21 @@ php arranger require vendor/package
 
 The installers are recommended because they also check PHP syntax and handle the sidecar for you.
 
-## Clone the repository
+## Optional: keep Arranger under `tools/`
 
-If you prefer to keep the manager's source in a tools directory, clone a release there and run it from the project root:
+If you want the manager outside the project root, run its installer from `tools/`, then invoke it while your shell is back at the project root:
 
 ```sh
+mkdir -p tools
+(cd tools && curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.sh | sh)
+php tools/arranger require vendor/package
+```
+
+Or clone a tagged source checkout there instead:
+
+```bash
 git clone --depth 1 --branch 0.1.0 https://github.com/feluqa/arranger.git tools/arranger
 php tools/arranger/arranger.php require vendor/package
 ```
 
-## Keep Arranger under `tools/`
-
-You can place Arranger in a tools directory and invoke it from your project root:
-
-```sh
-php tools/arranger require vendor/package
-```
-
-The current working directory determines the project root and generated `base_path()`. Do not `cd` into `tools/` before running the command.
+The script location controls where Arranger stores its own `config/arranger.php`; the current working directory controls the managed project's files and `base_path()`. In the `tools/` examples, run commands from the project root, not from inside `tools/`.
