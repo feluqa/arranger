@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 const BASE_PATH = __DIR__;
+const ARRANGER_MINIMUM_PHP_VERSION = '8.3.37';
 define('ARRANGER_START', hrtime(true));
 define('DEPENDENCIES_START', ARRANGER_START);
 $GLOBALS['arranger_profile'] = in_array('--profile', $argv, true) || getenv('ARRANGER_PROFILE') === '1';
@@ -237,6 +238,44 @@ function dependency_file(?string $directory = null): string {
     return $directory === null ? 'dependencies.php.json' : rtrim($directory, '/') . '/dependencies.php.json';
 }
 
+/** Use composer.json as the sole project manifest when it already exists. */
+function project_manifest_file(): string {
+    return is_file('composer.json') ? 'composer.json' : dependency_file();
+}
+
+function default_project_paths(): array {
+    return [
+        'storage' => 'storage',
+        'tmp' => 'storage/tmp',
+        'cache' => 'storage/cache',
+        'logs' => 'storage/logs',
+        'config' => 'config',
+    ];
+}
+
+/**
+ * Persists Arranger-managed fields to the project's one active manifest.
+ * Composer-specific settings live under extra.arranger to preserve valid schema.
+ *
+ * @since 0.1.0
+ */
+function write_project_manifest(array $manifest): void {
+    $manifest['require']['php'] ??= runtime_php_constraint();
+    $paths = array_replace(default_project_paths(), is_array($manifest['paths'] ?? null) ? $manifest['paths'] : []);
+    if (is_file('composer.json')) {
+        if (!is_array($manifest['extra'] ?? null)) $manifest['extra'] = [];
+        if (!is_array($manifest['extra']['arranger'] ?? null)) $manifest['extra']['arranger'] = [];
+        $manifest['extra']['arranger']['paths'] = $paths;
+        unset($manifest['paths']);
+        write_json('composer.json', $manifest);
+        return;
+    }
+    $manifest['paths'] = $paths;
+    if (!is_array($manifest['config'] ?? null)) $manifest['config'] = [];
+    $manifest['config']['vendor-dir'] ??= 'vendor';
+    write_json(dependency_file(), $manifest);
+}
+
 /**
  * Builds a default Composer constraint from the PHP runtime running Arranger.
  *
@@ -383,15 +422,7 @@ function copy_tree(string $source, string $target): void {
 }
 
 function project_paths(): array {
-    $configured = read_json(dependency_file())['paths'] ?? [];
-    if (!is_array($configured)) $configured = [];
-    return array_replace([
-        'storage' => 'storage',
-        'tmp' => 'storage/tmp',
-        'cache' => 'storage/cache',
-        'logs' => 'storage/logs',
-        'config' => 'config',
-    ], $configured);
+    return manifest()['paths'];
 }
 
 function settings(): array {
@@ -418,6 +449,7 @@ function setting(string $name, string $environment, string $default): string {
     $value = getenv($environment);
     if ($value !== false) return $value;
     $configured = $name === 'vendor_dir' ? ComposerConfig::get('vendor-dir') : null;
+    if ($configured === null && $name === 'vendor_dir') $configured = read_json(project_manifest_file())['config']['vendor-dir'] ?? null;
     if ($configured === null) $configured = settings()[$name] ?? null;
     if ($configured === null) $configured = $default;
     return is_string($configured) ? $configured : $default;
@@ -850,27 +882,26 @@ function solve(array $chosen, array $cons, array $x, int &$budget, string &$why)
 
 /* ---------------------------------------------------------------- project */
 /**
- * Loads the Arranger manifest or imports Composer root requirements on first use.
- * Adds the current PHP minor constraint when the project has not declared one.
+ * Loads exactly one active project manifest and fills Arranger's default fields.
+ * Composer projects keep their requirements in composer.json; other projects use
+ * dependencies.php.json.
  *
  * @since 0.1.0
  * @link https://getcomposer.org/doc/04-schema.md#require
  */
 function manifest(): array {
-    if (is_file(dependency_file())) {
-        $manifest = read_json(dependency_file());
-    } else {
-        $m = [];
-        if (is_file('composer.json')) { // first run on a composer project: import its requirements
-            $composer = read_json('composer.json');
-            foreach ($composer['require'] ?? [] as $n => $con) $m['require'][$n] = $con;
-            foreach ($composer['require-dev'] ?? [] as $n => $con) $m['require-dev'][$n] = $con;
-            if ($m) info('Imported requirements from composer.json');
-        }
-        $manifest = $m;
+    static $warnedAboutTwoManifests = false;
+    if (!$warnedAboutTwoManifests && is_file('composer.json') && is_file(dependency_file())) {
+        warn('both composer.json and dependencies.php.json exist; Arranger uses composer.json as the only project manifest');
+        $warnedAboutTwoManifests = true;
     }
+    $manifest = read_json(project_manifest_file());
+    $paths = is_file('composer.json')
+        ? ($manifest['extra']['arranger']['paths'] ?? [])
+        : ($manifest['paths'] ?? []);
     $manifest['require'] ??= [];
     $manifest['require']['php'] ??= runtime_php_constraint();
+    $manifest['paths'] = array_replace(default_project_paths(), is_array($paths) ? $paths : []);
     return $manifest;
 }
 
@@ -1138,6 +1169,130 @@ PHP;
     }
 }
 
+/** Adds runtime platform guards to Arranger's generated vendor autoloader. */
+final class PlatformCheckGenerator {
+    public static function requirements(array $manifest, array $packages): array {
+        $requirements = [];
+        $rootRequirements = [$manifest['require'] ?? []];
+        if ((read_json('dependencies.php.lock')['dev'] ?? false) === true) $rootRequirements[] = $manifest['require-dev'] ?? [];
+        foreach ($rootRequirements as $root) {
+            foreach ($root as $name => $constraint) {
+                if ((string) $name === 'php' || str_starts_with((string) $name, 'ext-')) {
+                    $requirements[(string) $name][] = (string) $constraint;
+                }
+            }
+        }
+        foreach ($packages as $package) {
+            foreach ($package['require'] ?? [] as $name => $constraint) {
+                if ((string) $name === 'php' || str_starts_with((string) $name, 'ext-')) {
+                    $requirements[(string) $name][] = (string) $constraint;
+                }
+            }
+        }
+        foreach ($requirements as &$constraints) $constraints = array_values(array_unique($constraints));
+        unset($constraints);
+        return $requirements;
+    }
+
+    public static function generate(array $requirements): string {
+        $code = <<<'PHP'
+if (!class_exists('ArrangerGeneratedPlatformCheck', false)) {
+    final class ArrangerGeneratedPlatformCheck {
+        private static function norm(string $version): string {
+            $parts = explode('-', ltrim(trim($version), 'vV'), 2);
+            $numbers = explode('.', (string) ($parts[0] ?? '0'));
+            while (count($numbers) < 4) $numbers[] = '0';
+            return implode('.', array_slice($numbers, 0, 4)) . (isset($parts[1]) ? '-' . $parts[1] : '');
+        }
+
+        private static function bump(string $version, int $index): string {
+            $number = explode('-', $version, 2)[0] ?? '0';
+            $parts = [];
+            foreach (explode('.', $number) as $part) $parts[] = (int) $part;
+            $parts[$index] = ($parts[$index] ?? 0) + 1;
+            for ($i = $index + 1; $i < 4; $i++) $parts[$i] = 0;
+            return implode('.', $parts) . '-dev';
+        }
+
+        private static function atom(string $version, string $atom): bool {
+            if ($atom === '' || $atom === '*') return true;
+            if (!preg_match('#^(\^|~|>=|<=|!=|<>|==|>|<|=)?v?(.+)$#i', $atom, $match)) return false;
+            $operator = $match[1] ?? '';
+            $target = $match[2] ?? '';
+            $segments = explode('.', explode('-', $target, 2)[0]);
+            $count = count($segments);
+            if (preg_match('~(^|\.)[x*](\.|$)~i', $target)) {
+                $base = [];
+                foreach ($segments as $segment) { if (!ctype_digit($segment)) break; $base[] = $segment; }
+                if (!$base) return true;
+                $low = self::norm(implode('.', $base));
+                return version_compare($version, "$low-dev", '>=') && version_compare($version, self::bump($low, count($base) - 1), '<');
+            }
+            $normalized = self::norm($target);
+            $low = str_contains($normalized, '-') ? $normalized : "$normalized-dev";
+            if ($operator === '^') {
+                $index = 0;
+                while ($index < $count - 1 && (int) $segments[$index] === 0) $index++;
+                return version_compare($version, $low, '>=') && version_compare($version, self::bump($normalized, $index), '<');
+            }
+            if ($operator === '~') return version_compare($version, $low, '>=') && version_compare($version, self::bump($normalized, max(0, $count - 2)), '<');
+            return match ($operator) {
+                '>=' => version_compare($version, $low, '>='),
+                '<' => version_compare($version, $low, '<'),
+                '>' => version_compare($version, $normalized, '>'),
+                '<=' => version_compare($version, $normalized, '<='),
+                '!=', '<>' => !version_compare($version, $normalized, '=='),
+                default => version_compare($version, $normalized, '=='),
+            };
+        }
+
+        private static function satisfies(string $version, string $constraint): bool {
+            foreach (preg_split('~\s*\|\|?\s*~', trim($constraint)) ?: [] as $branch) {
+                $branch = preg_replace('~\s+as\s+\S+~', '', $branch) ?? $branch;
+                if (preg_match('~^(\S+)\s+-\s+(\S+)$~', $branch, $range)) {
+                    $segments = explode('.', $range[2]);
+                    $upper = count($segments) >= 3
+                        ? self::atom($version, '<=' . $range[2])
+                        : version_compare($version, self::bump(self::norm($range[2]), count($segments) - 1), '<');
+                    if ($upper && self::atom($version, '>=' . $range[1])) return true;
+                    continue;
+                }
+                $branch = preg_replace('#(\^|~|>=|<=|!=|<>|==|>|<|=)\s+#', '$1', $branch) ?? $branch;
+                $valid = true;
+                foreach (preg_split('~[\s,]+~', $branch, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $atom) {
+                    if (!self::atom($version, $atom)) { $valid = false; break; }
+                }
+                if ($valid) return true;
+            }
+            return false;
+        }
+
+        public static function check(array $requirements): void {
+            foreach ($requirements as $name => $constraints) {
+                foreach ($constraints as $constraint) {
+                    if ($name === 'php' && !self::satisfies(PHP_VERSION, $constraint)) {
+                        throw new RuntimeException(sprintf('Arranger platform check failed: PHP %s (PHP_VERSION_ID %d) does not satisfy %s.', PHP_VERSION, PHP_VERSION_ID, $constraint));
+                    }
+                    if (str_starts_with($name, 'ext-')) {
+                        $extension = substr($name, 4);
+                        if (!extension_loaded($extension)) throw new RuntimeException("Arranger platform check failed: required PHP extension '$extension' is not loaded.");
+                        $version = phpversion($extension);
+                        if ($constraint !== '*' && is_string($version) && $version !== '' && !self::satisfies($version, $constraint)) {
+                            throw new RuntimeException("Arranger platform check failed: extension '$extension' version $version does not satisfy $constraint.");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+ArrangerGeneratedPlatformCheck::check(@@ARRANGER_PLATFORM_REQUIREMENTS@@);
+
+PHP;
+        return str_replace('@@ARRANGER_PLATFORM_REQUIREMENTS@@', var_export($requirements, true), $code);
+    }
+}
+
 final class ArrangerGenerator {
     public static function generate(bool $optimizeProject = false): void {
     $vendor = vendor();
@@ -1145,7 +1300,8 @@ final class ArrangerGenerator {
     $units = [];
     foreach (ordered($packages) as $n) $units[] = ["$vendor/$n", $packages[$n]['autoload'] ?? [], true];
     $root = realpath(getcwd()) ?: getcwd();
-    $own = array_merge_recursive(read_json('composer.json')['autoload'] ?? [], read_json(dependency_file())['autoload'] ?? []);
+    $projectManifest = manifest();
+    $own = $projectManifest['autoload'] ?? [];
     $units[] = [$root, $own, $optimizeProject];
 
     $psr = ['psr-4' => [], 'psr-0' => []];
@@ -1187,6 +1343,7 @@ final class ArrangerGenerator {
     ksort($map);
 
     $code = "<?php\ndeclare(strict_types=1);\n\n// Auto-generated by Arranger - do not edit\n";
+    $code .= PlatformCheckGenerator::generate(PlatformCheckGenerator::requirements($projectManifest, $packages));
     $code .= CommonFunctionsGenerator::generate($root, $vendor, project_paths());
     $code .= "(static function (): void {\n";
     $code .= "\$base_path = " . var_export($root, true) . ";\n";
@@ -1248,7 +1405,7 @@ function dump_autoload(bool $optimizeProject = false): void {
 }
 
 /* ---------------------------------------------------------------- scripts */
-function scripts(): array { return array_replace(read_json('composer.json')['scripts'] ?? [], read_json(dependency_file())['scripts'] ?? []); }
+function scripts(): array { return manifest()['scripts'] ?? []; }
 
 function run_script(string $name, array $args, array $all, int $depth = 0): void {
     if ($depth > 10) fail("script recursion: $name");
@@ -1273,9 +1430,10 @@ function run_script(string $name, array $args, array $all, int $depth = 0): void
     }
 }
 
-/* Hooks only come from dependencies.php.json: Composer hooks usually expect Composer. */
+/* Hooks from composer.json usually expect Composer and are deliberately not run. */
 function hook(string $name): void {
-    $s = read_json(dependency_file())['scripts'] ?? [];
+    if (is_file('composer.json')) return;
+    $s = manifest()['scripts'] ?? [];
     if (isset($s[$name])) run_script($name, [], $s);
 }
 
@@ -1285,7 +1443,7 @@ function dump_with_hook(bool $o = false): void { dump_autoload($o); hook('post-a
 function apply(array $m, array $packages, string $tmp, bool $save, string $event, bool $dev = false, bool $checkSecurity = true): void {
     if ($checkSecurity) audit_security($packages);
     sync($packages, $tmp);
-    if ($save) write_json(dependency_file(), $m);
+    if ($save) write_project_manifest($m);
     write_lock($m, $packages, $dev);
     dump_with_hook();
     hook($event);
@@ -1294,12 +1452,14 @@ function apply(array $m, array $packages, string $tmp, bool $save, string $event
 function cmd_install(array $args, string $tmp, bool $dev): void {
     if ($args) { cmd_require($args, $tmp, $dev); return; }
     $m = manifest();
-    if (empty($m['require']) && empty($m['require-dev'])) fail('nothing to install. Start with: require vendor/package');
+    $activeRequirements = $dev ? array_replace($m['require'] ?? [], $m['require-dev'] ?? []) : ($m['require'] ?? []);
+    unset($activeRequirements['php']);
+    if (!$activeRequirements) fail('nothing to install. Start with: require vendor/package');
     $lock = read_json('dependencies.php.lock');
     if (($lock['content-hash'] ?? '') === content_hash($m, $dev)) {
         $packages = $lock['packages'];
     } else {
-        if ($lock) warn('dependencies.php.json changed: updating the lock');
+        if ($lock) warn(basename(project_manifest_file()) . ' changed: updating the lock');
         $packages = resolve($m, $tmp, [], false, $dev);
     }
     apply($m, $packages, $tmp, true, 'post-install-cmd', $dev);
@@ -1370,7 +1530,7 @@ function cmd_add(array $args): void {
         if (!in_array($relative, $files, true)) $files[] = $relative;
     }
     $m['autoload']['files'] = array_values($files);
-    write_json(dependency_file(), $m);
+    write_project_manifest($m);
     write_lock($m, locked_packages(), (read_json('dependencies.php.lock')['dev'] ?? false) === true);
     dump_with_hook();
 }
@@ -1420,7 +1580,7 @@ function cmd_remove(array $args, string $tmp, bool $dev): void {
 }
 
 function cmd_list(): void {
-    $m = read_json(dependency_file());
+    $m = manifest();
     $packages = locked_packages();
     if (!$packages) { echo "No packages locked yet.\n"; return; }
     foreach ($packages as $name => $p) {
@@ -1437,14 +1597,11 @@ function cmd_list(): void {
  */
 function cmd_version(): void {
     $projectRoot = realpath(getcwd()) ?: getcwd();
-    $manifestFile = dependency_file();
+    $manifestFile = project_manifest_file();
     $manifestSource = 'inferred from runtime';
     if (is_file($manifestFile)) {
-        $manifest = read_json($manifestFile);
+        $manifest = manifest();
         $manifestSource = basename($manifestFile);
-    } elseif (is_file('composer.json')) {
-        $manifest = read_json('composer.json');
-        $manifestSource = 'composer.json';
     } else {
         $manifest = [];
     }
@@ -1454,17 +1611,84 @@ function cmd_version(): void {
         $manifestSource = 'inferred from runtime';
     }
     $threadMode = defined('PHP_ZTS') && PHP_ZTS ? 'ZTS' : 'NTS';
+    $projectPhpStatus = satisfies(norm(PHP_VERSION), $phpRequirement) ? 'satisfied' : 'NOT SATISFIED';
 
     $details = [
         'Arranger' => arranger_version(),
-        'PHP runtime' => PHP_VERSION . ' (' . PHP_SAPI . ', ' . $threadMode . ')',
+        'Arranger PHP minimum' => ARRANGER_MINIMUM_PHP_VERSION,
+        'PHP runtime' => PHP_VERSION . ' (PHP_VERSION_ID=' . PHP_VERSION_ID . ', ' . PHP_SAPI . ', ' . $threadMode . ')',
         'Project PHP requirement' => $phpRequirement . ' (' . $manifestSource . ')',
+        'Project PHP check' => $projectPhpStatus,
         'Project root' => $projectRoot,
         'Repository' => 'https://github.com/feluqa/arranger',
     ];
     foreach ($details as $label => $value) {
         printf("%-26s %s\n", $label, $value);
     }
+}
+
+/**
+ * Compare this PHP runtime with the latest releases published for its branch.
+ * PHP.net marks archived release lines with the `museum` field.
+ *
+ * @since 0.1.0
+ * @link https://www.php.net/releases/index.php?json&version=8&max=9
+ */
+function cmd_php_check(): void {
+    $cacheKey = 'php-releases:' . PHP_MAJOR_VERSION;
+    $body = ArrangerCache::metadata($cacheKey);
+    if ($body === null) {
+        $url = 'https://www.php.net/releases/index.php?json&version=' . PHP_MAJOR_VERSION . '&max=9';
+        $response = fetch($url);
+        $body = $response->body;
+        if ($body === null) {
+            $hint = $response->failure?->hint();
+            echo 'PHP release status: unknown';
+            if ($hint !== null) echo " ($hint)";
+            echo "\n";
+            return;
+        }
+        ArrangerCache::rememberMetadata($cacheKey, $body);
+    }
+
+    $releases = json_decode($body, true);
+    if (!is_array($releases)) {
+        warn('PHP.net returned invalid release data; PHP status is unknown');
+        return;
+    }
+
+    $branches = [];
+    foreach ($releases as $version => $release) {
+        if (!is_string($version) || !is_array($release) || !preg_match('~^(\d+)\.(\d+)\.\d+$~', $version, $parts)) continue;
+        $branch = $parts[1] . '.' . $parts[2];
+        if (!isset($branches[$branch]) || version_compare($version, $branches[$branch]['version'], '>')) {
+            $branches[$branch] = ['version' => $version, 'museum' => ($release['museum'] ?? false) === true, 'tags' => $release['tags'] ?? []];
+        }
+    }
+
+    $currentBranch = PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION;
+    $currentRelease = $branches[$currentBranch] ?? null;
+    echo 'PHP runtime: ' . PHP_VERSION . ' (PHP_VERSION_ID=' . PHP_VERSION_ID . ")\n";
+    if ($currentRelease === null) {
+        echo "PHP branch: $currentBranch is not listed in the PHP.net release feed\n";
+    } elseif ($currentRelease['museum']) {
+        echo "PHP status: $currentBranch is marked as archived by PHP.net; upgrade to a maintained branch\n";
+    } elseif (version_compare(PHP_VERSION, $currentRelease['version'], '<')) {
+        $securityUpdate = in_array('security', (array) $currentRelease['tags'], true) ? ' (includes security fixes)' : '';
+        echo 'PHP status: update available; latest ' . $currentRelease['version'] . $securityUpdate . "\n";
+    } elseif (version_compare(PHP_VERSION, $currentRelease['version'], '>')) {
+        echo 'PHP status: runtime version is newer than the latest release listed for branch ' . $currentBranch . "\n";
+    } else {
+        echo 'PHP status: up to date on the ' . $currentBranch . " release branch\n";
+    }
+
+    $maintained = [];
+    foreach ($branches as $branch => $release) if (!$release['museum']) $maintained[] = ['branch' => $branch, 'version' => $release['version']];
+    usort($maintained, static fn(array $a, array $b): int => version_compare($b['version'], $a['version']));
+    $maintainedLabels = [];
+    foreach ($maintained as $release) $maintainedLabels[] = $release['branch'] . ' (' . $release['version'] . ')';
+    if ($maintainedLabels) echo 'PHP.net maintained release branches: ' . implode(', ', $maintainedLabels) . "\n";
+    echo "Source: https://www.php.net/releases/\n";
 }
 
 /**
@@ -1575,7 +1799,7 @@ function cmd_self_update(): void {
 
 /** Render a command syntax line with the command emphasized and arguments muted. */
 function help_command(string $usage, int $width): string {
-    $commandWidth = str_starts_with($usage, 'self update') ? 11 : (strcspn($usage, ' '));
+    $commandWidth = str_starts_with($usage, 'self update') ? 11 : (str_starts_with($usage, 'php check') ? 9 : strcspn($usage, ' '));
     $command = substr($usage, 0, $commandWidth);
     $arguments = substr($usage, $commandWidth);
     return c('36', $command) . c('90', $arguments) . str_repeat(' ', max(0, $width - strlen($usage)));
@@ -1595,6 +1819,7 @@ function cmd_help(): void {
         ['install [--dev]', 'Install locked packages (development packages are opt-in)'],
         ['update [--dev] [pkg...]', 'Update all, or only the given packages'],
         ['audit', 'Check locked package versions for known security advisories'],
+        ['php check', 'Check this PHP branch against PHP.net releases'],
         ['self update', 'Update Arranger from its GitHub repository'],
         ['version', 'Show the Arranger version'],
         ['autoload [-o]', 'Rebuild autoload.php (-o: classmap the project too)'],
@@ -1623,11 +1848,17 @@ if (in_array($cmd, ['version', '--version', '-V'], true)) {
     cmd_version();
     exit;
 }
+$helpRequested = in_array($cmd, ['help', '-h', '--help'], true)
+    || (in_array($args[0] ?? '', ['-h', '--help'], true) && $cmd !== 'run');
+$phpReleaseCheck = $cmd === 'php' && $args === ['check'];
+if (version_compare(PHP_VERSION, ARRANGER_MINIMUM_PHP_VERSION, '<') && !$helpRequested && !$phpReleaseCheck) {
+    fail('Arranger requires PHP ' . ARRANGER_MINIMUM_PHP_VERSION . ' or newer. Use `arranger php check` to inspect PHP.net release status.');
+}
 $packageCommands = ['require', 'install', 'update', 'remove'];
 $dev = in_array('--dev', $args, true) && in_array($cmd, $packageCommands, true);
 if (in_array($cmd, $packageCommands, true)) $args = array_values(array_filter($args, static fn(string $arg): bool => $arg !== '--dev'));
 settings();
-if (in_array($cmd, ['help', '-h', '--help'], true) || (in_array($args[0] ?? '', ['-h', '--help'], true) && $cmd !== 'run')) { cmd_help(); exit; }
+if ($helpRequested) { cmd_help(); exit; }
 putenv('GIT_TERMINAL_PROMPT=0');
 putenv('GIT_ALLOW_PROTOCOL=https:http:ssh:git:file');
 putenv('PATH=' . setting('vendor_dir', 'ARRANGER_VENDOR_DIR', 'vendor') . '/bin' . PATH_SEPARATOR . getenv('PATH'));
@@ -1650,6 +1881,10 @@ switch ($cmd) {
     case 'autoload': dump_with_hook(in_array('-o', $args, true)); break;
     case 'list':     cmd_list(); break;
     case 'audit':    cmd_audit(); break;
+    case 'php':
+        if (($args[0] ?? '') !== 'check' || count($args) !== 1) fail('usage: arranger php check', 2);
+        cmd_php_check();
+        break;
     case 'self':
         if (($args[0] ?? '') !== 'update' || count($args) !== 1) fail('usage: self update', 2);
         cmd_self_update();
@@ -1664,7 +1899,7 @@ switch ($cmd) {
     default:
         $all = scripts(); // shortcut: "arranger test" == "run test"
         if (!isset($all[$cmd])) {
-            $known = ['add', 'require', 'remove', 'install', 'update', 'audit', 'self', 'version', 'autoload', 'run', 'list', 'help'];
+            $known = ['add', 'require', 'remove', 'install', 'update', 'audit', 'php', 'self', 'version', 'autoload', 'run', 'list', 'help'];
             $closest = null;
             $distance = 3;
             foreach ($known as $candidate) {

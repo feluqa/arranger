@@ -1,10 +1,10 @@
 # Composer compatibility
 
-Arranger uses Composer package metadata and understands a focused subset of Composer's project and package metadata. It can read root requirements and autoload rules from `composer.json`, as well as Arranger's own `dependencies.php.json`.
+Arranger uses Composer package metadata and understands a focused subset of Composer's project and package metadata. A project has one active manifest: when `composer.json` exists, Arranger reads and updates it directly; otherwise Arranger uses `dependencies.php.json`. It does not copy requirements between the two files. For Composer projects, Arranger-specific path settings are stored under `extra.arranger.paths`.
 
 Supported autoload rules include PSR-4, PSR-0, classmap, and files. Common version constraints, platform requirements, Git dependencies, and Packagist distribution archives are supported.
 
-Arranger does not read `composer.lock`, implement every Composer constraint or manifest feature, load Composer plugins, or reproduce Composer's full script-event system. Its lockfile is `dependencies.php.lock`. Avoid sharing the same `vendor/` directory with Composer; use a separate vendor path if both tools are needed.
+Arranger does not read `composer.lock`, implement every Composer constraint or manifest feature, load Composer plugins, or reproduce Composer's full script-event system. Its lockfile is `dependencies.php.lock`. The generated `vendor/autoload.php` checks the PHP and extension requirements of the project and locked packages when loaded. Avoid sharing the same `vendor/` directory with Composer; use a separate vendor path if both tools are needed.
 
 ## `.gitattributes` and release archives
 
