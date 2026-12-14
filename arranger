@@ -1494,9 +1494,22 @@ function cmd_self_update(): void {
     ok("Arranger updated to $latest. Run the command again to use the new version.");
 }
 
+/** Render a command syntax line with the command emphasized and arguments muted. */
+function help_command(string $usage, int $width): string {
+    $commandWidth = str_starts_with($usage, 'self update') ? 11 : (strcspn($usage, ' '));
+    $command = substr($usage, 0, $commandWidth);
+    $arguments = substr($usage, $commandWidth);
+    return c('36', $command) . c('90', $arguments) . str_repeat(' ', max(0, $width - strlen($usage)));
+}
+
+/** Print a consistently aligned label and value in the help footer. */
+function help_detail(string $label, string $value, int $width = 18): void {
+    echo '  ' . c('90', str_pad($label, $width)) . '  ' . $value . "\n";
+}
+
 function cmd_help(): void {
-    echo c('1;34', 'ARRANGER') . "  The Lightweight Explicit Dependency Manager for PHP\n\n" . c('1', 'COMMANDS') . "\n";
-    foreach ([
+    echo c('1;34', 'ARRANGER') . '  ' . c('90', 'The Lightweight Explicit Dependency Manager for PHP') . "\n\n" . c('1', 'COMMANDS') . "\n";
+    $commands = [
         ['add <local-file.php>...', 'Add local PHP files to the autoloader'],
         ['require [--dev] <pkg|platform|git-url>...', 'Require packages (use --dev for development requirements)'],
         ['remove [--dev] <pkg>...', 'Remove dependencies and their orphans'],
@@ -1508,12 +1521,19 @@ function cmd_help(): void {
         ['autoload [-o]', 'Rebuild autoload.php (-o: classmap the project too)'],
         ['run [script] [args]', 'Run a script ("run" alone lists them)'],
         ['list', 'List locked packages'],
-    ] as [$cmd, $desc]) printf("  %s %s\n", c('36', str_pad($cmd, 24)), $desc);
-    echo "\n" . c('1', 'CONFIGURATION') . "\n  config/arranger.php (generated beside arranger on first run)\n";
-    echo "  Environment overrides: ARRANGER_VENDOR_DIR, ARRANGER_REPO_URL, ARRANGER_USER_AGENT, NO_COLOR, ARRANGER_PROFILE\n";
-    echo "  Secret: GITHUB_TOKEN is read only from the environment and is never saved to config.\n";
-    echo "  Cache: per-project metadata under ~/.feluqa/php-arranger; --dev includes require-dev.\n";
-    echo "  Profiling: pass --profile or set ARRANGER_PROFILE=1.\n";
+    ];
+    $usageWidth = 0;
+    foreach ($commands as [$usage]) $usageWidth = max($usageWidth, strlen($usage));
+    foreach ($commands as [$usage, $description]) {
+        echo '  ' . help_command($usage, $usageWidth) . '  ' . c('90', $description) . "\n";
+    }
+    echo "\n" . c('1', 'CONFIGURATION') . "\n";
+    help_detail('Config file', 'config/arranger.php (generated beside arranger on first run)');
+    help_detail('Environment', 'ARRANGER_VENDOR_DIR, ARRANGER_REPO_URL, ARRANGER_USER_AGENT, NO_COLOR, ARRANGER_PROFILE');
+    help_detail('GitHub token', c('90', 'GITHUB_TOKEN is read from the environment and never saved to config'));
+    help_detail('Metadata cache', '~/.feluqa/php-arranger (per project)');
+    help_detail('Development', '--dev opts into require-dev dependencies');
+    help_detail('Profiling', 'pass --profile or set ARRANGER_PROFILE=1');
 }
 
 /* ---------------------------------------------------------------- main */
