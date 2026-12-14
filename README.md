@@ -29,20 +29,20 @@ Or make the script executable and call it directly:
 /path/to/arranger-php/arranger.php install
 ```
 
-When the project has no `dependencies.json`, Arranger imports the root `require` entries from `composer.json`. Once `dependencies.json` exists, it becomes Arranger's manifest. Arranger uses `config.vendor-dir` from `composer.json` when present, with `ARRANGER_VENDOR_DIR` as an environment override.
+When the project has no `dependencies.json`, Arranger imports root `require` and `require-dev` entries from `composer.json`. Production requirements are active by default; pass `--dev` to include development requirements. Once `dependencies.json` exists, it becomes Arranger's manifest. Arranger uses `config.vendor-dir` from `composer.json` when present, with `ARRANGER_VENDOR_DIR` as an environment override.
 
 ## Explicit dependencies
 
-Arranger does not scan application code to guess which packages are needed. You choose and declare your direct dependencies in `composer.json` or `dependencies.json`. Arranger then reads package metadata and resolves the transitive dependencies those packages declare, so the installed set remains complete and consistent.
+Arranger does not scan application code to guess which packages are needed. You choose and declare your direct dependencies in `composer.json` or `dependencies.json`. It installs only those direct packages by default. Set `download_sub_dependencies` to `true` in `config/arranger.php` to also resolve and install their package requirements.
 
 ## Commands
 
 ```text
 arranger.php add <local-file.php>...
-arranger.php require <package[:constraint] | platform | git-url[#ref]>...
-arranger.php remove <package>...
-arranger.php install
-arranger.php update [package...]
+arranger.php require [--dev] <package[:constraint] | platform | git-url[#ref]>...
+arranger.php remove [--dev] <package>...
+arranger.php install [--dev]
+arranger.php update [--dev] [package...]
 arranger.php autoload [-o]
 arranger.php run [script] [args...]
 arranger.php list
@@ -57,12 +57,14 @@ php /path/to/arranger-php/arranger.php require php:^8.5
 # Shorthand for the Composer constraint php:^8.5:
 php /path/to/arranger-php/arranger.php require php-8.5
 php /path/to/arranger-php/arranger.php require github:vendor/library#v1.2.0
+php /path/to/arranger-php/arranger.php require --dev phpunit/phpunit
+php /path/to/arranger-php/arranger.php install --dev
 php /path/to/arranger-php/arranger.php add app/bootstrap.php
 php /path/to/arranger-php/arranger.php update psr/log
 php /path/to/arranger-php/arranger.php autoload -o
 ```
 
-`install` resolves from `dependencies.json` and `dependencies.lock`. It does not consume `composer.lock`.
+`install` resolves from `dependencies.json` and `dependencies.lock`. It does not consume `composer.lock`. Development requirements are excluded unless `--dev` is passed.
 
 ## Profiling
 
@@ -102,8 +104,13 @@ declare(strict_types=1);
 return [
     'repository_url' => 'https://repo.packagist.org',
     'user_agent' => 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0',
+    'metadata_ttl' => 3600,
+    'store_source_code' => false,
+    'download_sub_dependencies' => false,
 ];
 ```
+
+Packagist metadata is cached for one hour under `~/.feluqa/php-arranger/<project-hash>/`. If the user cache cannot be written, Arranger stores it in `arrange.metadatas` at the project root. Set `store_source_code` to `true` to also keep package source copies in that user cache. `require`, `install`, `update`, and `remove` print the temporary working directory they use; Arranger removes it when the command exits.
 
 Composer’s `config.vendor-dir` sets the vendor directory. Arranger-specific application paths belong in the project’s `dependencies.json`, under `paths`; omitted entries use `storage`, `storage/tmp`, `storage/cache`, `storage/logs`, and `config` defaults. For example: `{"paths":{"storage":"var","tmp":"var/tmp"}}`.
 
@@ -121,7 +128,7 @@ Set `GITHUB_TOKEN` in the environment for GitHub API authentication. Arranger ne
 
 Arranger currently supports a subset of Composer metadata:
 
-- Root `require` entries when no `dependencies.json` is present
+- Root `require` and `require-dev` entries when no `dependencies.json` is present (`require-dev` is opt-in with `--dev`)
 - Common version constraints and Packagist package metadata
 - Direct Git URLs and `github:`, `gitlab:`, or `bitbucket:` shorthand
 - PSR-4, PSR-0, classmap, and `files` autoload rules

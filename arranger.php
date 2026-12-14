@@ -102,6 +102,9 @@ final class ConfigGenerator {
         $defaults = [
             'repository_url' => 'https://repo.packagist.org',
             'user_agent' => 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0',
+            'metadata_ttl' => 3600,
+            'store_source_code' => false,
+            'download_sub_dependencies' => false,
         ];
         $content = "<?php\ndeclare(strict_types=1);\n\n// Arranger settings. Environment variables override these values.\n// Keep GitHub credentials in GITHUB_TOKEN; never put secrets in this file.\nreturn " . var_export($defaults, true) . ";\n";
         write_file($file, $content);
@@ -112,6 +115,113 @@ final class ComposerConfig {
     public static function get(string $key, mixed $default = null): mixed {
         $config = read_json('composer.json')['config'] ?? [];
         return is_array($config) && array_key_exists($key, $config) ? $config[$key] : $default;
+    }
+}
+
+final class ArrangerCache {
+    private static ?string $root = null;
+    private static ?string $metadataFile = null;
+    private static ?array $metadata = null;
+
+    public static function metadata(string $key): ?string {
+        $all = self::metadataEntries();
+        $entry = $all[$key] ?? null;
+        $ttl = settings()['metadata_ttl'] ?? 3600;
+        if (!is_array($entry) || !is_int($entry['time'] ?? null) || !is_string($entry['body'] ?? null)) return null;
+        if (is_numeric($ttl) && $ttl > 0 && $entry['time'] + (int) $ttl < time()) return null;
+        return $entry['body'];
+    }
+
+    public static function rememberMetadata(string $key, string $body): void {
+        $all = self::metadataEntries();
+        $all[$key] = ['time' => time(), 'body' => $body];
+        self::$metadata = $all;
+        $file = self::metadataFile();
+        $json = json_encode($all, JSON_UNESCAPED_SLASHES);
+        $temporary = $file . '.tmp-' . getmypid();
+        if ($json === false || @file_put_contents($temporary, $json, LOCK_EX) === false || !@rename($temporary, $file)) {
+            @unlink($temporary);
+            warn("metadata cache could not be written: $file");
+        }
+    }
+
+    public static function metadataLocation(): string {
+        return self::metadataFile();
+    }
+
+    public static function sourcePath(string $name, string $reference): ?string {
+        $root = self::userRoot();
+        if ($root === null) return null;
+        $path = $root . '/sources/' . hash('sha256', "$name\0$reference");
+        return is_dir($path) ? $path : null;
+    }
+
+    public static function sourceLocation(): ?string {
+        $root = self::userRoot();
+        return $root === null ? null : "$root/sources";
+    }
+
+    public static function saveSource(string $name, string $reference, string $source): void {
+        $root = self::userRoot();
+        if ($root === null) {
+            warn('source cache disabled: user cache directory is not writable');
+            return;
+        }
+        $target = $root . '/sources/' . hash('sha256', "$name\0$reference");
+        if (is_dir($target)) return;
+        if (!is_dir(dirname($target)) && !@mkdir(dirname($target), 0777, true) && !is_dir(dirname($target))) {
+            warn("source cache could not be created: " . dirname($target));
+            return;
+        }
+        $temporary = $target . '.tmp-' . getmypid();
+        copy_tree($source, $temporary);
+        if (!@rename($temporary, $target)) {
+            if (!is_dir($target)) warn("source cache could not be stored: $target");
+            rrm($temporary);
+        }
+    }
+
+    private static function metadataEntries(): array {
+        if (self::$metadata !== null) return self::$metadata;
+        $file = self::metadataFile();
+        $decoded = is_file($file) ? json_decode((string) @file_get_contents($file), true) : [];
+        self::$metadata = is_array($decoded) ? $decoded : [];
+        return self::$metadata;
+    }
+
+    private static function metadataFile(): string {
+        if (self::$metadataFile !== null) return self::$metadataFile;
+        $root = self::userRoot();
+        if ($root !== null) return self::$metadataFile = "$root/metadata.json";
+        return self::$metadataFile = getcwd() . '/arrange.metadatas';
+    }
+
+    private static function userRoot(): ?string {
+        if (self::$root !== null) return self::$root !== '' ? self::$root : null;
+        $home = getenv('HOME') ?: getenv('USERPROFILE');
+        if (!$home) return self::$root = '';
+        $project = realpath(getcwd()) ?: getcwd();
+        $root = rtrim($home, '/\\') . '/.feluqa/php-arranger/' . hash('sha256', $project);
+        if (!is_dir($root) && !@mkdir($root, 0777, true) && !is_dir($root)) return self::$root = '';
+        if (!is_writable($root)) return self::$root = '';
+        return self::$root = $root;
+    }
+}
+
+function copy_tree(string $source, string $target): void {
+    if (!is_dir($target) && !mkdir($target, 0777, true) && !is_dir($target)) fail("cannot create directory: $target");
+    $entries = scandir($source);
+    if ($entries === false) fail("cannot read directory: $source");
+    foreach (array_diff($entries, ['.', '..']) as $entry) {
+        $from = "$source/$entry";
+        $to = "$target/$entry";
+        if (is_link($from)) {
+            if (!symlink((string) readlink($from), $to)) fail("cannot copy symlink: $from");
+        } elseif (is_dir($from)) {
+            copy_tree($from, $to);
+        } elseif (!copy($from, $to)) {
+            fail("cannot copy file: $from");
+        }
     }
 }
 
@@ -297,9 +407,14 @@ function metadata(string $name, bool $includeDev = false): array {
     $repo = rtrim(setting('repository_url', 'ARRANGER_REPO_URL', 'https://repo.packagist.org'), '/');
     $out = [];
     $suffixes = $includeDev ? ['', '~dev'] : [''];
-    info("Querying Packagist metadata for $name (" . ($includeDev ? 'stable and dev' : 'stable') . ')...');
     foreach ($suffixes as $suffix) {
-        $raw = fetch("$repo/p2/$name$suffix.json");
+        $key = "$name$suffix";
+        $raw = ArrangerCache::metadata($key);
+        if ($raw === null) {
+            info("Querying Packagist metadata for $key...");
+            $raw = fetch("$repo/p2/$key.json");
+            if ($raw !== null) ArrangerCache::rememberMetadata($key, $raw);
+        }
         if ($raw === null) continue;
         $current = [];
         // p2 format is "minified": each entry only holds what differs from the previous one.
@@ -435,7 +550,9 @@ function solve(array $chosen, array $cons, array $x, int &$budget, string &$why)
         $next = $cons;
         foreach ($cand['require'] as $dep => $con) {
             $dep = strtolower($dep);
-            if (platform($dep) || str_ends_with($dep, '-implementation')) continue;
+            if (platform($dep)) continue;
+            if (str_ends_with($dep, '-implementation')) continue;
+            if (!$x['download_sub_dependencies']) continue;
             check_name($dep);
             if (isset($chosen[$dep]) && $chosen[$dep]['type'] !== 'git' && !is_git($con) && !satisfies(norm($chosen[$dep]['version']), $con)) {
                 $why = "$name {$cand['version']} needs $dep $con, but {$chosen[$dep]['version']} is selected";
@@ -454,16 +571,20 @@ function manifest(): array {
     if (is_file('dependencies.json')) return read_json('dependencies.json');
     $m = [];
     if (is_file('composer.json')) { // first run on a composer project: import its requirements
-        foreach (read_json('composer.json')['require'] ?? [] as $n => $con) $m['require'][$n] = $con;
+        $composer = read_json('composer.json');
+        foreach ($composer['require'] ?? [] as $n => $con) $m['require'][$n] = $con;
+        foreach ($composer['require-dev'] ?? [] as $n => $con) $m['require-dev'][$n] = $con;
         if ($m) info('Imported requirements from composer.json');
     }
     return $m;
 }
 
-function content_hash(array $m): string {
+function content_hash(array $m, bool $dev = false): string {
     $r = $m['require'] ?? [];
     ksort($r);
-    return md5(json_encode([$r, $m['minimum-stability'] ?? 'stable']));
+    $devRequire = $dev ? ($m['require-dev'] ?? []) : [];
+    ksort($devRequire);
+    return md5(json_encode([$r, $devRequire, $m['minimum-stability'] ?? 'stable', $dev]));
 }
 
 function locked_packages(): array { return read_json('dependencies.lock')['packages'] ?? []; }
@@ -481,14 +602,28 @@ function sync(array $packages, string $tmp): void {
     $vendor = vendor();
     $staged = [];
     $downloads = [];
+    $storeSource = (settings()['store_source_code'] ?? false) === true;
+    if ($storeSource) {
+        $sourceCache = ArrangerCache::sourceLocation();
+        if ($sourceCache !== null) info("Source cache: $sourceCache");
+        else warn('source cache disabled: user cache directory is not writable');
+    }
     foreach ($packages as $name => $p) {
         check_name($name);
         if (@file_get_contents("$vendor/$name/.arranger-ref") === $p['reference']) continue;
         $dir = "$tmp/pkg-" . md5($name);
+        $cachedSource = $storeSource ? ArrangerCache::sourcePath($name, $p['reference']) : null;
+        if ($cachedSource !== null) {
+            info("Using cached source for $name {$p['version']}");
+            copy_tree($cachedSource, $dir);
+            $staged[$name] = $dir;
+            continue;
+        }
         if ($p['type'] === 'git') {
             if (isset($p['dir']) && is_dir($p['dir'])) $dir = $p['dir'];
             else git_checkout($p['url'], $p['reference'], $dir);
             file_put_contents("$dir/.arranger-ref", $p['reference']);
+            if ($storeSource) ArrangerCache::saveSource($name, $p['reference'], $dir);
             $staged[$name] = $dir;
         } else {
             $zip = "$dir.zip";
@@ -525,6 +660,7 @@ function sync(array $packages, string $tmp): void {
         $top = array_values(array_diff($entries, ['.', '..']));
         if (count($top) === 1 && is_dir("$dir/{$top[0]}")) $dir = "$dir/{$top[0]}";
         file_put_contents("$dir/.arranger-ref", $p['reference']);
+        if ($storeSource) ArrangerCache::saveSource($name, $p['reference'], $dir);
         $staged[$name] = $dir;
     }
     foreach ($staged as $name => $dir) {
@@ -554,22 +690,23 @@ function sync(array $packages, string $tmp): void {
     }
 }
 
-function write_lock(array $m, array $packages): void {
+function write_lock(array $m, array $packages, bool $dev = false): void {
     ksort($packages);
     foreach ($packages as &$p) unset($p['dir'], $p['name']);
-    write_json('dependencies.lock', ['content-hash' => content_hash($m), 'packages' => $packages]);
+    write_json('dependencies.lock', ['content-hash' => content_hash($m, $dev), 'dev' => $dev, 'packages' => $packages]);
 }
 
-function resolve(array $m, string $tmp, array $unlock = [], bool $all = false): array {
-    $x = ['lock' => locked_packages(), 'unlock' => $unlock, 'all' => $all, 'tmp' => $tmp, 'min' => $m['minimum-stability'] ?? 'stable'];
+function resolve(array $m, string $tmp, array $unlock = [], bool $all = false, bool $dev = false): array {
+    $x = ['lock' => locked_packages(), 'unlock' => $unlock, 'all' => $all, 'tmp' => $tmp, 'min' => $m['minimum-stability'] ?? 'stable', 'download_sub_dependencies' => (settings()['download_sub_dependencies'] ?? false) === true];
     $cons = [];
-    $require = $m['require'] ?? [];
+    $require = array_replace($m['require'] ?? [], $dev ? ($m['require-dev'] ?? []) : []);
     uasort($require, fn($a, $b) => is_git($b) <=> is_git($a)); // git roots win
     foreach ($require as $n => $con) {
         if (platform($n)) validate_platform_requirement($n, $con);
         else $cons[check_name($n)][] = [$con, 'root'];
     }
     info('Resolving dependencies...');
+    info('Metadata cache: ' . ArrangerCache::metadataLocation());
     $budget = 5000;
     $why = 'unknown';
     $result = solve([], $cons, $x, $budget, $why);
@@ -579,6 +716,11 @@ function resolve(array $m, string $tmp, array $unlock = [], bool $all = false): 
             if (platform($requirement)) validate_platform_requirement($requirement, $constraint);
             if (str_ends_with($requirement, '-implementation')) warn("$name needs a $requirement: add one yourself if missing");
         }
+    }
+    if (!(settings()['download_sub_dependencies'] ?? false)) {
+        $skipped = 0;
+        foreach ($result as $package) foreach ($package['require'] as $requirement => $_) if (!platform($requirement)) $skipped++;
+        if ($skipped > 0) warn("skipped $skipped package requirements; set download_sub_dependencies to true in config/arranger.php to include them");
     }
     return $result;
 }
@@ -833,31 +975,32 @@ function hook(string $name): void {
 function dump_with_hook(bool $o = false): void { dump_autoload($o); hook('post-autoload-dump'); }
 
 /* ---------------------------------------------------------------- commands */
-function apply(array $m, array $packages, string $tmp, bool $save, string $event): void {
+function apply(array $m, array $packages, string $tmp, bool $save, string $event, bool $dev = false): void {
     sync($packages, $tmp);
     if ($save) write_json('dependencies.json', $m);
-    write_lock($m, $packages);
+    write_lock($m, $packages, $dev);
     dump_with_hook();
     hook($event);
 }
 
-function cmd_install(array $args, string $tmp): void {
-    if ($args) { cmd_require($args, $tmp); return; }
+function cmd_install(array $args, string $tmp, bool $dev): void {
+    if ($args) { cmd_require($args, $tmp, $dev); return; }
     $m = manifest();
-    if (empty($m['require'])) fail('nothing to install. Start with: require vendor/package');
+    if (empty($m['require']) && empty($m['require-dev'])) fail('nothing to install. Start with: require vendor/package');
     $lock = read_json('dependencies.lock');
-    if (($lock['content-hash'] ?? '') === content_hash($m)) {
+    if (($lock['content-hash'] ?? '') === content_hash($m, $dev)) {
         $packages = $lock['packages'];
     } else {
         if ($lock) warn('dependencies.json changed: updating the lock');
-        $packages = resolve($m, $tmp);
+        $packages = resolve($m, $tmp, [], false, $dev);
     }
-    apply($m, $packages, $tmp, !is_file('dependencies.json'), 'post-install-cmd');
+    apply($m, $packages, $tmp, !is_file('dependencies.json'), 'post-install-cmd', $dev);
 }
 
-function cmd_require(array $args, string $tmp): void {
-    if (!$args) fail('usage: require <vendor/pkg[:constraint] | php[:constraint] | ext-name | git-url[#ref]>...', 2);
+function cmd_require(array $args, string $tmp, bool $dev): void {
+    if (!$args) fail('usage: require [--dev] <vendor/pkg[:constraint] | php[:constraint] | ext-name | git-url[#ref]>...', 2);
     $m = manifest();
+    $target = $dev ? 'require-dev' : 'require';
     $guess = $unlock = [];
     foreach ($args as $arg) {
         if (preg_match('~^php-(\d+\.\d+(?:\.\d+)?)$~', $arg, $phpVersion)) {
@@ -878,25 +1021,28 @@ function cmd_require(array $args, string $tmp): void {
             $name = strtolower((string) ($platformParts[0] ?? ''));
             $con = (string) ($platformParts[1] ?? '*');
             validate_platform_requirement($name, $con);
-            $m['require'][$name] = $con;
+            $m[$target][$name] = $con;
+            unset($m[$dev ? 'require' : 'require-dev'][$name]);
             $unlock[$name] = true;
             continue;
         } elseif (isset($name, $guess[$name])) { // "require vendor/pkg ^1.2" syntax
-            $m['require'][$name] = $arg;
+            $m[$target][$name] = $arg;
+            unset($m[$dev ? 'require' : 'require-dev'][$name]);
             unset($guess[$name]);
             continue;
         } else {
             fail("invalid package: $arg", 2);
         }
-        $m['require'][$name] = $con;
+        $m[$target][$name] = $con;
+        unset($m[$dev ? 'require' : 'require-dev'][$name]);
         $unlock[$name] = true;
     }
-    $packages = resolve($m, $tmp, $unlock);
+    $packages = resolve($m, $tmp, $unlock, false, $dev);
     foreach (keys_of($guess) as $name) {
         $v = ltrim($packages[$name]['version'] ?? '', 'v');
-        if (preg_match('~^(\d+)\.(\d+)(\.\d+)*$~', $v, $p)) $m['require'][$name] = "^{$p[1]}.{$p[2]}";
+        if (preg_match('~^(\d+)\.(\d+)(\.\d+)*$~', $v, $p)) $m[$target][$name] = "^{$p[1]}.{$p[2]}";
     }
-    apply($m, $packages, $tmp, true, 'post-install-cmd');
+    apply($m, $packages, $tmp, true, 'post-install-cmd', $dev);
 }
 
 function cmd_add(array $args): void {
@@ -917,22 +1063,22 @@ function cmd_add(array $args): void {
     }
     $m['autoload']['files'] = array_values($files);
     write_json('dependencies.json', $m);
-    write_lock($m, locked_packages());
+    write_lock($m, locked_packages(), (read_json('dependencies.lock')['dev'] ?? false) === true);
     dump_with_hook();
 }
 
-function cmd_update(array $args, string $tmp): void {
+function cmd_update(array $args, string $tmp, bool $dev): void {
     $m = manifest();
     $unlock = [];
     foreach ($args as $a) {
         $a = strtolower($a);
-        if (!isset($m['require'][$a]) && !isset(locked_packages()[$a])) fail("unknown package: $a", 2);
+        if (!isset($m['require'][$a]) && !($dev && isset($m['require-dev'][$a])) && !isset(locked_packages()[$a])) fail("unknown package: $a", 2);
         $unlock[$a] = true;
     }
-    apply($m, resolve($m, $tmp, $unlock, !$args), $tmp, !is_file('dependencies.json'), 'post-update-cmd');
+    apply($m, resolve($m, $tmp, $unlock, !$args, $dev), $tmp, !is_file('dependencies.json'), 'post-update-cmd', $dev);
 }
 
-function cmd_remove(array $args, string $tmp): void {
+function cmd_remove(array $args, string $tmp, bool $dev): void {
     if (!$args) fail('usage: remove <vendor/pkg>...', 2);
     $m = manifest();
     $files = $m['autoload']['files'] ?? [];
@@ -942,8 +1088,9 @@ function cmd_remove(array $args, string $tmp): void {
             $removeFiles[] = $a;
             continue;
         }
-        if (!isset($m['require'][$a])) fail("$a is not a direct dependency or autoload file", 2);
+        if (!isset($m['require'][$a]) && !isset($m['require-dev'][$a])) fail("$a is not a direct dependency or autoload file", 2);
         unset($m['require'][$a]);
+        unset($m['require-dev'][$a]);
     }
     if ($removeFiles) $m['autoload']['files'] = array_values(array_diff($files, $removeFiles));
     // No network needed: keep only what is still reachable from the remaining requirements.
@@ -951,16 +1098,16 @@ function cmd_remove(array $args, string $tmp): void {
     $alias = [];
     foreach ($lock as $n => $p) foreach ($p['replace'] ?? [] as $r => $_) $alias[$r] = $n;
     $keep = [];
-    $queue = keys_of($m['require'] ?? []);
+    $queue = keys_of(array_replace($m['require'] ?? [], $dev ? ($m['require-dev'] ?? []) : []));
     while ($queue) {
         $n = strtolower(array_shift($queue));
         $n = isset($lock[$n]) ? $n : ($alias[$n] ?? $n);
         if (isset($keep[$n]) || !isset($lock[$n])) continue;
         $keep[$n] = $lock[$n];
-        array_push($queue, ...keys_of($lock[$n]['require'] ?? []));
+        if ((settings()['download_sub_dependencies'] ?? false) === true) array_push($queue, ...keys_of($lock[$n]['require'] ?? []));
     }
     foreach ($args as $a) if (isset($keep[$a])) info("$a stays installed: another package needs it");
-    apply($m, $keep, $tmp, true, 'post-update-cmd');
+    apply($m, $keep, $tmp, true, 'post-update-cmd', $dev);
 }
 
 function cmd_list(): void {
@@ -969,7 +1116,7 @@ function cmd_list(): void {
     if (!$packages) { echo "No packages locked yet.\n"; return; }
     foreach ($packages as $name => $p) {
         printf("  %s %-14s %s\n", c('36', str_pad($name, 34)), $p['version'],
-            c('2', (isset($m['require'][$name]) ? 'direct' : 'transitive') . (isset($p['spec']) ? ' · git ' . substr($p['reference'], 0, 8) : '')));
+            c('2', (isset($m['require'][$name]) ? 'direct' : (isset($m['require-dev'][$name]) ? 'dev' : 'transitive')) . (isset($p['spec']) ? ' · git ' . substr($p['reference'], 0, 8) : '')));
     }
 }
 
@@ -977,10 +1124,10 @@ function cmd_help(): void {
     echo c('1;34', 'ARRANGER') . "  Fast PHP dependency manager for Composer projects\n\n" . c('1', 'COMMANDS') . "\n";
     foreach ([
         ['add <local-file.php>...', 'Add local PHP files to the autoloader'],
-        ['require <pkg|platform|git-url>...', 'Require Composer packages or platform requirements'],
-        ['remove <pkg>...', 'Remove dependencies and their orphans'],
-        ['install', 'Install exactly what dependencies.lock says'],
-        ['update [pkg...]', 'Update all, or only the given packages'],
+        ['require [--dev] <pkg|platform|git-url>...', 'Require packages (use --dev for development requirements)'],
+        ['remove [--dev] <pkg>...', 'Remove dependencies and their orphans'],
+        ['install [--dev]', 'Install locked packages (development packages are opt-in)'],
+        ['update [--dev] [pkg...]', 'Update all, or only the given packages'],
         ['autoload [-o]', 'Rebuild autoload.php (-o: classmap the project too)'],
         ['run [script] [args]', 'Run a script ("run" alone lists them)'],
         ['list', 'List locked packages'],
@@ -988,12 +1135,16 @@ function cmd_help(): void {
     echo "\n" . c('1', 'CONFIGURATION') . "\n  config/arranger.php (generated beside arranger.php on first run)\n";
     echo "  Environment overrides: ARRANGER_VENDOR_DIR, ARRANGER_REPO_URL, ARRANGER_USER_AGENT, NO_COLOR, ARRANGER_PROFILE\n";
     echo "  Secret: GITHUB_TOKEN is read only from the environment and is never saved to config.\n";
+    echo "  Cache: per-project metadata under ~/.feluqa/php-arranger; --dev includes require-dev.\n";
     echo "  Profiling: pass --profile or set ARRANGER_PROFILE=1.\n";
 }
 
 /* ---------------------------------------------------------------- main */
 $args = array_values(array_filter(array_slice($argv, 1), static fn(string $arg): bool => $arg !== '--profile'));
 $cmd = array_shift($args) ?? 'help';
+$packageCommands = ['require', 'install', 'update', 'remove'];
+$dev = in_array('--dev', $args, true) && in_array($cmd, $packageCommands, true);
+if (in_array($cmd, $packageCommands, true)) $args = array_values(array_filter($args, static fn(string $arg): bool => $arg !== '--dev'));
 settings();
 if (in_array($cmd, ['help', '-h', '--help'], true) || (in_array($args[0] ?? '', ['-h', '--help'], true) && $cmd !== 'run')) { cmd_help(); exit; }
 putenv('GIT_TERMINAL_PROMPT=0');
@@ -1004,16 +1155,17 @@ putenv('PATH=' . setting('vendor_dir', 'ARRANGER_VENDOR_DIR', 'vendor') . '/bin'
 $tmp = null;
 if (in_array($cmd, ['require', 'install', 'update', 'remove'], true)) {
     $tmp = vendor() . '/.arranger-tmp-' . getmypid();
-    mkdir($tmp);
+    if (!mkdir($tmp)) fail("cannot create temporary working directory: $tmp");
+    info("Working directory: $tmp");
     register_shutdown_function('rrm', $tmp);
 }
 
 switch ($cmd) {
     case 'add':      cmd_add($args); break;
-    case 'require':  cmd_require($args, $tmp); break;
-    case 'install':  cmd_install($args, $tmp); break;
-    case 'update':   cmd_update($args, $tmp); break;
-    case 'remove':   cmd_remove($args, $tmp); break;
+    case 'require':  cmd_require($args, $tmp, $dev); break;
+    case 'install':  cmd_install($args, $tmp, $dev); break;
+    case 'update':   cmd_update($args, $tmp, $dev); break;
+    case 'remove':   cmd_remove($args, $tmp, $dev); break;
     case 'autoload': dump_with_hook(in_array('-o', $args, true)); break;
     case 'list':     cmd_list(); break;
     case 'run':
