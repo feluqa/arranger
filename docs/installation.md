@@ -15,14 +15,14 @@ cd /path/to/my-php-project
 ### macOS and Linux
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.sh | ARRANGER_VERSION=main sh
 php arranger require vendor/package
 ```
 
 If `curl` is unavailable, use `wget`:
 
 ```sh
-wget -qO- https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.sh | sh
+wget -qO- https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.sh | ARRANGER_VERSION=main sh
 php arranger require vendor/package
 ```
 
@@ -32,13 +32,14 @@ The POSIX installer also works in Windows Git Bash and WSL.
 
 ```powershell
 Set-Location C:\path\to\my-php-project
+$env:ARRANGER_VERSION = 'main'
 irm https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.ps1 | iex
 php arranger require vendor/package
 ```
 
 ## Pin a different version
 
-The default installer downloads from the `main` branch. To pin the published `v0.1.0` release, run:
+The examples set `ARRANGER_VERSION=main` explicitly so they work with both the current published installer and newer versions. To pin the published `v0.1.0` release, run:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/tags/v0.1.0/install.sh | ARRANGER_VERSION=v0.1.0 sh
@@ -64,7 +65,7 @@ If you want the manager outside the project root, run its installer from `tools/
 
 ```sh
 mkdir -p tools
-(cd tools && curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.sh | sh)
+(cd tools && curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.sh | ARRANGER_VERSION=main sh)
 php tools/arranger require vendor/package
 ```
 
