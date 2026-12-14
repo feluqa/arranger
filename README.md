@@ -1,5 +1,5 @@
 <p align="center">
-	<img src=".art/arranger-banner.png" alt="Feluqa Arranger Banner">
+	<img src="art/arranger-banner.png" alt="Feluqa Arranger Banner">
 </p>
 
 ## About Arranger
@@ -69,5 +69,5 @@ This snippet represents the core resolver, version-constraint matcher, cache lay
 Part of the **Feluqa** ecosystem (`feluqa/arranger`). Contributions should keep the single-file structure, strict typing, deterministic caching, and safe Git/URL validation intact. Refer to the repository's `LICENSE` file for licensing terms.
 
 <p align="center">
-	<img src=".art/arranger-logo.png" alt="Feluqa" width="420">
+	<img src="art/arranger-logo.png" alt="Feluqa" width="420">
 </p>
