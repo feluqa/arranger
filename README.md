@@ -67,7 +67,7 @@ Arranger is evolving. Bug reports, compatibility requests, and feedback about wh
 
 ## Maintainer releases
 
-Maintainers can run `./tag.sh` from a clean Arranger checkout. It fetches the latest release tag, asks for a patch, minor, or major bump, then confirms before creating and pushing the annotated tag. Git and a configured push remote (default: `origin`) are required.
+Maintainers can run `./tag.sh` from a clean Arranger checkout. It fetches release tags, proposes the first version from the Markdown references when no tag exists, or asks for a patch, minor, or major bump. It can update matching Markdown release references, commit and push those changes, then create and push the annotated tag. Git and a configured push remote (default: `origin`) are required.
 
 <p align="center">
 	<img src="art/arranger-logo.png" alt="Feluqa" width="420">
