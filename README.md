@@ -17,6 +17,14 @@ Requires PHP 8.3 or newer and a network client (`curl` or `wget`). Arranger extr
 
 Arranger uses one project manifest: if `composer.json` exists, Arranger reads and updates it directly. Otherwise, it creates `dependencies.php.json`. It never mirrors requirements into both files. Arranger-specific paths use the same `extra.arranger.paths` structure in either manifest.
 
+## Arranger CLI
+
+Run `./arranger` to see the available commands and configuration:
+
+<p align="center">
+	<img src="art/arranger-cli-help.png" alt="Arranger command-line help showing its commands and configuration" width="1000">
+</p>
+
 ## How to get Arranger into your project
 
 Run an installer from your project's root. Use `curl` or `wget` on macOS/Linux, or PowerShell on Windows. The [installation guide](docs/installation.md) covers pinned versions, Git Bash/WSL, and manual installation.
