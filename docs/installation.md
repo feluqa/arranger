@@ -39,23 +39,23 @@ php arranger require vendor/package
 
 ## Install a specific release
 
-Choose a release tag from the [Arranger tags page](https://github.com/feluqa/arranger/tags). Use the exact tag, including its `v` prefix, in both the installer URL and `ARRANGER_VERSION`. For example, to install `v0.2.0` with `curl`:
+Choose a release tag from the [Arranger tags page](https://github.com/feluqa/arranger/tags). Use the exact tag, including its `v` prefix, in both the installer URL and `ARRANGER_VERSION`. For example, to install `v0.3.0` with `curl`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/tags/v0.2.0/install.sh | ARRANGER_VERSION=v0.2.0 sh
+curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/tags/v0.3.0/install.sh | ARRANGER_VERSION=v0.3.0 sh
 ```
 
-In PowerShell, set `$env:ARRANGER_VERSION = 'v0.2.0'` before piping the `refs/tags/v0.2.0/install.ps1` URL to `iex`.
+In PowerShell, set `$env:ARRANGER_VERSION = 'v0.3.0'` before piping the `refs/tags/v0.3.0/install.ps1` URL to `iex`.
 
-Replace `v0.2.0` in these commands with the tag of the release you want. The unpinned installer examples above use the current `main` branch.
+Replace `v0.3.0` in these commands with the tag of the release you want. The unpinned installer examples above use the current `main` branch.
 
 ## Manual installation
 
 Download the tagged script into the project root, then create the small version sidecar so `version` can verify the downloaded source:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/tags/v0.2.0/arranger -o arranger
-php -r '$file = "arranger"; file_put_contents("arranger.version.json", json_encode(["version" => "v0.2.0", "source_sha256" => hash_file("sha256", $file)]) . "\n");'
+curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/tags/v0.3.0/arranger -o arranger
+php -r '$file = "arranger"; file_put_contents("arranger.version.json", json_encode(["version" => "v0.3.0", "source_sha256" => hash_file("sha256", $file)]) . "\n");'
 php arranger require vendor/package
 ```
 
@@ -74,7 +74,7 @@ php tools/arranger require vendor/package
 Or clone a tagged source checkout there instead:
 
 ```bash
-git clone --depth 1 --branch v0.2.0 https://github.com/feluqa/arranger.git tools/arranger
+git clone --depth 1 --branch v0.3.0 https://github.com/feluqa/arranger.git tools/arranger
 php tools/arranger/arranger require vendor/package
 ```
 
