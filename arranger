@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 const BASE_PATH = __DIR__;
-const ARRANGER_MINIMUM_PHP_VERSION = '8.3.37';
+const PHP_RELEASE_FEED_MAX_ELEMENTS = 9;
 define('ARRANGER_START', hrtime(true));
 define('DEPENDENCIES_START', ARRANGER_START);
 $GLOBALS['arranger_profile'] = in_array('--profile', $argv, true) || getenv('ARRANGER_PROFILE') === '1';
@@ -291,6 +291,8 @@ final class ConfigGenerator {
             'repository_url' => 'https://repo.packagist.org',
             'user_agent' => 'Arranger (+https://github.com/feluqa/arranger)',
             'metadata_ttl' => 3600,
+            'max_archive_bytes' => 1073741824,
+            'max_archive_bytes' => 1073741824,
             'store_source_code' => false,
             'download_sub_dependencies' => false,
             'security_check' => true,
@@ -919,6 +921,212 @@ function vendor(): string {
     if (is_file("$v/composer/installed.json")) fail("$v is managed by Composer. Set ARRANGER_VENDOR_DIR to another directory.");
     if (!is_dir($v) && !mkdir($v, 0777, true)) fail("cannot create $v");
     return realpath($v);
+}
+
+/** Extracts ordinary Composer ZIP distributions without a shell unzip command. */
+final class ZipArchiveExtractor {
+    public static function extract(string $archivePath, string $destination, int $maxBytes): void {
+        rrm($destination);
+        if (!mkdir($destination, 0777, true) && !is_dir($destination)) fail("cannot create extraction directory: $destination");
+        if (class_exists(ZipArchive::class)) {
+            self::extractWithExtension($archivePath, $destination, $maxBytes);
+            return;
+        }
+        self::extractInPhp($archivePath, $destination, $maxBytes);
+    }
+
+    private static function extractWithExtension(string $archivePath, string $destination, int $maxBytes): void {
+        $archive = new ZipArchive();
+        if ($archive->open($archivePath) !== true) fail("cannot open ZIP archive: $archivePath");
+        $totalBytes = 0;
+        for ($index = 0; $index < $archive->numFiles; $index++) {
+            $entry = $archive->statIndex($index);
+            if (!is_array($entry) || !is_string($entry['name'] ?? null)) {
+                $archive->close();
+                fail("cannot read ZIP entry $index in $archivePath");
+            }
+            self::relativePath($entry['name']);
+            $entryBytes = (int) ($entry['size'] ?? 0);
+            if ($entryBytes < 0 || $totalBytes > $maxBytes - $entryBytes) {
+                $archive->close();
+                fail("ZIP archive exceeds the configured extraction limit of $maxBytes bytes");
+            }
+            $totalBytes += $entryBytes;
+            $operatingSystem = 0;
+            $attributes = 0;
+            if ($archive->getExternalAttributesIndex($index, $operatingSystem, $attributes)
+                && $operatingSystem === ZipArchive::OPSYS_UNIX
+                && ((($attributes >> 16) & 0170000) === 0120000)) {
+                $archive->close();
+                fail('ZIP archives containing symbolic links are not supported');
+            }
+        }
+        if (!$archive->extractTo($destination)) {
+            $archive->close();
+            fail("cannot extract ZIP archive: $archivePath");
+        }
+        $archive->close();
+    }
+
+    /** Reads the ZIP central directory, so data descriptors do not confuse offsets. */
+    private static function extractInPhp(string $archivePath, string $destination, int $maxBytes): void {
+        if (!function_exists('inflate_init') || !function_exists('inflate_add')) {
+            fail('ZIP extraction needs ext-zip or ext-zlib; install one of these PHP extensions');
+        }
+        $stream = @fopen($archivePath, 'rb');
+        if (!is_resource($stream)) fail("cannot open ZIP archive: $archivePath");
+        $archiveSize = filesize($archivePath);
+        if (!is_int($archiveSize) || $archiveSize < 22) fail("invalid ZIP archive: $archivePath");
+
+        $tailSize = min($archiveSize, 65557);
+        $tail = self::readAt($stream, $archiveSize - $tailSize, $tailSize);
+        $endOffset = strrpos($tail, "PK\x05\x06");
+        if ($endOffset === false || strlen($tail) - $endOffset < 22) fail("ZIP end record not found: $archivePath");
+        $end = unpack('vdisk/vcentralDisk/ventriesOnDisk/ventryCount/VcentralSize/VcentralOffset/vcommentLength', substr($tail, $endOffset + 4, 18));
+        if (!is_array($end)) fail("invalid ZIP end record: $archivePath");
+        if ($end['disk'] !== 0 || $end['centralDisk'] !== 0 || $end['entriesOnDisk'] !== $end['entryCount']) {
+            fail('multi-disk ZIP archives are not supported');
+        }
+        if ($end['entryCount'] === 0xffff || $end['centralSize'] === 0xffffffff || $end['centralOffset'] === 0xffffffff) {
+            fail('ZIP64 archives require ext-zip');
+        }
+        $centralOffset = (int) $end['centralOffset'];
+        $centralEnd = $centralOffset + (int) $end['centralSize'];
+        $endRecordOffset = $archiveSize - $tailSize + $endOffset;
+        if ($centralEnd > $endRecordOffset || $centralEnd > $archiveSize) fail("invalid ZIP central directory: $archivePath");
+
+        $position = $centralOffset;
+        $totalBytes = 0;
+        for ($index = 0; $index < $end['entryCount']; $index++) {
+            $fixed = self::readAt($stream, $position, 46);
+            if (substr($fixed, 0, 4) !== "PK\x01\x02") fail("invalid ZIP central entry $index");
+            $entry = unpack('vversionMade/vversionNeeded/vflags/vmethod/vmtime/vmdate/Vcrc/VcompressedSize/VuncompressedSize/vnameLength/vextraLength/vcommentLength/vdiskStart/vinternalAttributes/VexternalAttributes/VlocalOffset', substr($fixed, 4, 42));
+            if (!is_array($entry)) fail("invalid ZIP central entry $index");
+            $entryEnd = $position + 46 + $entry['nameLength'] + $entry['extraLength'] + $entry['commentLength'];
+            if ($entryEnd > $centralEnd || $entry['diskStart'] !== 0) fail("invalid ZIP central entry $index");
+            if ($entry['compressedSize'] === 0xffffffff || $entry['uncompressedSize'] === 0xffffffff || $entry['localOffset'] === 0xffffffff) {
+                fail('ZIP64 archives require ext-zip');
+            }
+            $entry['rawName'] = self::readAt($stream, $position + 46, $entry['nameLength']);
+            $entry['name'] = self::relativePath($entry['rawName']);
+            $entry['directory'] = str_ends_with(str_replace('\\', '/', $entry['rawName']), '/')
+                || ((($entry['externalAttributes'] >> 16) & 0170000) === 0040000);
+            $mode = ($entry['externalAttributes'] >> 16) & 0170000;
+            if ($mode === 0120000) fail('ZIP archives containing symbolic links are not supported');
+            $entryBytes = (int) $entry['uncompressedSize'];
+            if ($entryBytes < 0 || $totalBytes > $maxBytes - $entryBytes) fail("ZIP archive exceeds the configured extraction limit of $maxBytes bytes");
+            self::extractEntry($stream, $destination, $entry, $maxBytes, $totalBytes, $archiveSize, $centralOffset);
+            $position = $entryEnd;
+        }
+        fclose($stream);
+    }
+
+    private static function extractEntry($stream, string $destination, array $entry, int $maxBytes, int &$totalBytes, int $archiveSize, int $centralOffset): void {
+        if ($entry['name'] === '') return;
+        $target = $destination . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $entry['name']);
+        if ($entry['directory']) {
+            self::ensureDirectory($target);
+            return;
+        }
+        if (($entry['flags'] & (0x0001 | 0x0040 | 0x2000)) !== 0) fail("encrypted ZIP entry is not supported: {$entry['name']}");
+        if (!in_array($entry['method'], [0, 8], true)) fail("unsupported ZIP compression method {$entry['method']} for {$entry['name']}");
+        if ($entry['method'] === 0 && $entry['compressedSize'] !== $entry['uncompressedSize']) fail("invalid stored ZIP entry: {$entry['name']}");
+
+        $local = self::readAt($stream, (int) $entry['localOffset'], 30);
+        if (substr($local, 0, 4) !== "PK\x03\x04") fail("invalid local ZIP header for {$entry['name']}");
+        $localFields = unpack('vversion/vflags/vmethod/vmtime/vmdate/Vcrc/VcompressedSize/VuncompressedSize/vnameLength/vextraLength', substr($local, 4, 26));
+        if (!is_array($localFields) || $localFields['method'] !== $entry['method'] || ($localFields['flags'] & 1) !== 0) {
+            fail("inconsistent local ZIP header for {$entry['name']}");
+        }
+        $localName = self::readAt($stream, (int) $entry['localOffset'] + 30, $localFields['nameLength']);
+        if ($localName !== $entry['rawName']) fail("ZIP filename mismatch for {$entry['name']}");
+        $dataOffset = (int) $entry['localOffset'] + 30 + $localFields['nameLength'] + $localFields['extraLength'];
+        if ($dataOffset < 0 || $dataOffset + (int) $entry['compressedSize'] > $centralOffset || $dataOffset + (int) $entry['compressedSize'] > $archiveSize) {
+            fail("compressed data overlaps the ZIP directory for {$entry['name']}");
+        }
+        self::ensureDirectory(dirname($target));
+        if (is_link($target) || is_dir($target)) fail("ZIP file conflicts with an existing path: {$entry['name']}");
+        $output = @fopen($target, 'wb');
+        if (!is_resource($output)) fail("cannot create extracted file: {$entry['name']}");
+        if (fseek($stream, $dataOffset) !== 0) fail("invalid compressed data offset for {$entry['name']}");
+
+        $inflater = $entry['method'] === 8 ? @inflate_init(ZLIB_ENCODING_RAW) : null;
+        if ($entry['method'] === 8 && $inflater === false) fail("cannot initialize ZIP decompression for {$entry['name']}");
+        $checksum = hash_init('crc32b');
+        $remaining = (int) $entry['compressedSize'];
+        $entryBytes = 0;
+        while ($remaining > 0) {
+            $chunk = fread($stream, min(8192, $remaining));
+            if (!is_string($chunk) || $chunk === '') fail("truncated compressed data for {$entry['name']}");
+            $remaining -= strlen($chunk);
+            $decoded = $entry['method'] === 8
+                ? @inflate_add($inflater, $chunk, $remaining === 0 ? ZLIB_FINISH : ZLIB_SYNC_FLUSH)
+                : $chunk;
+            if (!is_string($decoded)) fail("decompression failed for {$entry['name']}");
+            $entryBytes += strlen($decoded);
+            $totalBytes += strlen($decoded);
+            if ($entryBytes > $entry['uncompressedSize'] || $totalBytes > $maxBytes) fail("ZIP extraction limit exceeded for {$entry['name']}");
+            hash_update($checksum, $decoded);
+            self::writeAll($output, $decoded, $entry['name']);
+        }
+        if ($entry['method'] === 8 && $entry['compressedSize'] === 0) {
+            $decoded = @inflate_add($inflater, '', ZLIB_FINISH);
+            if (!is_string($decoded)) fail("decompression failed for {$entry['name']}");
+            $entryBytes += strlen($decoded);
+            $totalBytes += strlen($decoded);
+            hash_update($checksum, $decoded);
+            self::writeAll($output, $decoded, $entry['name']);
+            if ($totalBytes > $maxBytes) fail("ZIP extraction limit exceeded for {$entry['name']}");
+        }
+        fclose($output);
+        if ($entryBytes !== $entry['uncompressedSize'] || hash_final($checksum) !== sprintf('%08x', $entry['crc'])) {
+            fail("size or CRC check failed for ZIP entry {$entry['name']}");
+        }
+        if ($entry['method'] === 8 && inflate_get_status($inflater) !== ZLIB_STREAM_END) {
+            fail("incomplete deflate stream for {$entry['name']}");
+        }
+    }
+
+    private static function relativePath(string $name): string {
+        if ($name === '' || str_contains($name, "\0")) fail('ZIP contains an empty or invalid entry name');
+        $normalized = str_replace('\\', '/', $name);
+        if (str_starts_with($normalized, '/') || preg_match('~^[a-zA-Z]:~', $normalized)) fail("unsafe absolute ZIP path: $name");
+        $segments = [];
+        foreach (explode('/', $normalized) as $segment) {
+            if ($segment === '' || $segment === '.') continue;
+            if ($segment === '..') fail("unsafe parent path in ZIP entry: $name");
+            $segments[] = $segment;
+        }
+        return implode('/', $segments);
+    }
+
+    private static function ensureDirectory(string $directory): void {
+        if (is_link($directory)) fail("refusing to extract through symbolic link: $directory");
+        if (is_dir($directory)) return;
+        if (file_exists($directory) || !mkdir($directory, 0777, true) && !is_dir($directory)) fail("cannot create extraction directory: $directory");
+        if (is_link($directory) || !is_dir($directory)) fail("invalid extraction directory: $directory");
+    }
+
+    private static function readAt($stream, int $offset, int $length): string {
+        if ($offset < 0 || $length < 0 || fseek($stream, $offset) !== 0) fail('invalid ZIP file offset');
+        $data = '';
+        while (strlen($data) < $length) {
+            $chunk = fread($stream, min(8192, $length - strlen($data)));
+            if (!is_string($chunk) || $chunk === '') fail('unexpected end of ZIP archive');
+            $data .= $chunk;
+        }
+        return $data;
+    }
+
+    private static function writeAll($stream, string $data, string $name): void {
+        $offset = 0;
+        $length = strlen($data);
+        while ($offset < $length) {
+            $written = fwrite($stream, substr($data, $offset));
+            if (!is_int($written) || $written === 0) fail("cannot write extracted ZIP entry: $name");
+            $offset += $written;
+        }
+    }
 }
 
 /* Download everything into a staging area first: a failure leaves vendor/ untouched. */
@@ -1646,7 +1854,6 @@ function cmd_version(): void {
 
     $details = [
         'Arranger' => arranger_version(),
-        'Arranger PHP minimum' => ARRANGER_MINIMUM_PHP_VERSION,
         'PHP runtime' => PHP_VERSION . ' (PHP_VERSION_ID=' . PHP_VERSION_ID . ', ' . PHP_SAPI . ', ' . $threadMode . ')',
         'Project PHP requirement' => $phpRequirement . ' (' . $manifestSource . ')',
         'Project PHP check' => $projectPhpStatus,
@@ -1665,11 +1872,19 @@ function cmd_version(): void {
  * @since 0.1.0
  * @link https://www.php.net/releases/index.php?json&version=8&max=9
  */
+function php_release_feed_url(int $majorVersionNumber, int $maxElements): string {
+    $majorVersionNumber = max(1, $majorVersionNumber);
+    $maxElements = max(1, $maxElements);
+    return 'https://www.php.net/releases/index.php?json&version=' . $majorVersionNumber . '&max=' . $maxElements;
+}
+
 function cmd_php_check(): void {
-    $cacheKey = 'php-releases:' . PHP_MAJOR_VERSION;
+    $majorVersionNumber = PHP_MAJOR_VERSION;
+    $maxElements = PHP_RELEASE_FEED_MAX_ELEMENTS;
+    $cacheKey = "php-releases:$majorVersionNumber:$maxElements";
     $body = ArrangerCache::metadata($cacheKey);
     if ($body === null) {
-        $url = 'https://www.php.net/releases/index.php?json&version=' . PHP_MAJOR_VERSION . '&max=9';
+        $url = php_release_feed_url($majorVersionNumber, $maxElements);
         $response = fetch($url);
         $body = $response->body;
         if ($body === null) {
@@ -1881,10 +2096,6 @@ if (in_array($cmd, ['version', '--version', '-V'], true)) {
 }
 $helpRequested = in_array($cmd, ['help', '-h', '--help'], true)
     || (in_array($args[0] ?? '', ['-h', '--help'], true) && $cmd !== 'run');
-$phpReleaseCheck = $cmd === 'php' && $args === ['check'];
-if (version_compare(PHP_VERSION, ARRANGER_MINIMUM_PHP_VERSION, '<') && !$helpRequested && !$phpReleaseCheck) {
-    fail('Arranger requires PHP ' . ARRANGER_MINIMUM_PHP_VERSION . ' or newer. Use `arranger php check` to inspect PHP.net release status.');
-}
 $packageCommands = ['require', 'install', 'update', 'remove'];
 $dev = in_array('--dev', $args, true) && in_array($cmd, $packageCommands, true);
 if (in_array($cmd, $packageCommands, true)) $args = array_values(array_filter($args, static fn(string $arg): bool => $arg !== '--dev'));
