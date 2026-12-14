@@ -2,7 +2,7 @@
 
 Arranger is distributed as one PHP CLI file. **By default, install it in the root of the PHP project you want to manage**, then run it from there just like Composer. The installer places the extensionless `arranger` command and its version metadata in the current directory. Arranger uses your current working directory as the project root and for `base_path()`.
 
-PHP 8.3.37 CLI or newer, a network client (`curl` or `wget`), and `unzip` are required for Packagist archives. Git is required for Git-based dependencies. Composer is not required. Use `php arranger php check` to check whether your PHP patch release is current and whether PHP.net still maintains your release branch.
+Arranger requires PHP 8.3 or newer and a network client (`curl` or `wget`). Package archives are extracted with PHP's `ZipArchive` extension when available, or with a streaming PHP fallback that uses `ext-zlib`; no external `unzip` command is needed. Git is only needed for Git-based dependencies, not ordinary Packagist ZIP installs. Composer is not required. Use `php arranger php check` to compare your patch release with PHP.net and see whether your branch is still maintained.
 
 ## Default: project root
 

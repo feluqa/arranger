@@ -292,7 +292,6 @@ final class ConfigGenerator {
             'user_agent' => 'Arranger (+https://github.com/feluqa/arranger)',
             'metadata_ttl' => 3600,
             'max_archive_bytes' => 1073741824,
-            'max_archive_bytes' => 1073741824,
             'store_source_code' => false,
             'download_sub_dependencies' => false,
             'security_check' => true,
@@ -1197,8 +1196,9 @@ function sync(array $packages, string $tmp): void {
         $dir = $job['dir'];
         $zip = $job['zip'];
         if (!empty($p['shasum']) && sha1_file($zip) !== $p['shasum']) fail("checksum mismatch for $name");
-        [$code] = sh(['unzip', '-q', $zip, '-d', $dir]);
-        if ($code !== 0) fail("cannot extract $name");
+        $maxArchiveBytes = settings()['max_archive_bytes'] ?? 1073741824;
+        if (!is_int($maxArchiveBytes) || $maxArchiveBytes < 1) fail('config max_archive_bytes must be a positive integer');
+        ZipArchiveExtractor::extract($zip, $dir, $maxArchiveBytes);
         $entries = scandir($dir);
         if ($entries === false) fail("cannot read extracted archive: $dir");
         $top = array_values(array_diff($entries, ['.', '..']));
@@ -1867,6 +1867,7 @@ function cmd_version(): void {
 
 /**
  * Compare this PHP runtime with the latest releases published for its branch.
+ * The feed query uses PHP_MAJOR_VERSION, so no release line is pinned in code.
  * PHP.net marks archived release lines with the `museum` field.
  *
  * @since 0.1.0

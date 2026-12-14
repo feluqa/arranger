@@ -6,6 +6,7 @@ Key options include:
 
 * `repository_url` and `user_agent` for metadata requests.
 * `metadata_ttl` for the local metadata cache.
+* `max_archive_bytes` to limit the total uncompressed size of downloaded ZIP archives (default: 1 GiB).
 * `download_sub_dependencies` to include package requirements beyond the packages you directly declare.
 * `security_check` and `security_allow_unlisted` for advisory checks.
 * `store_source_code` to retain package source in the user cache.
