@@ -1,6 +1,6 @@
 # Configuration
 
-Arranger creates `config/arranger.php` beside the `arranger.php` script on first use. Environment variables override relevant settings. Keep credentials such as `GITHUB_TOKEN` in the environment.
+Arranger creates `config/arranger.php` beside the `arranger` script on first use. Environment variables override relevant settings. Keep credentials such as `GITHUB_TOKEN` in the environment.
 
 Key options include:
 

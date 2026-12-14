@@ -1,6 +1,6 @@
 # Installation
 
-Arranger is distributed as one PHP CLI file. Run an installer from the root of the PHP project you want to manage; it places `arranger.php` and its version metadata in the current directory. Arranger uses that working directory as the project root, like Composer.
+Arranger is distributed as one PHP CLI file. Run an installer from the root of the PHP project you want to manage; it places the extensionless `arranger` command and its version metadata in the current directory. Arranger uses that working directory as the project root, like Composer.
 
 PHP 8.1 CLI, a network client (`curl` or `wget`), and `unzip` are required for Packagist archives. Git is required for Git-based dependencies. Composer is not required.
 
@@ -8,14 +8,14 @@ PHP 8.1 CLI, a network client (`curl` or `wget`), and `unzip` are required for P
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.sh | sh
-php arranger.php require vendor/package
+php arranger require vendor/package
 ```
 
 If `curl` is unavailable, use `wget`:
 
 ```sh
 wget -qO- https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.sh | sh
-php arranger.php require vendor/package
+php arranger require vendor/package
 ```
 
 The POSIX installer also works in Windows Git Bash and WSL.
@@ -24,7 +24,7 @@ The POSIX installer also works in Windows Git Bash and WSL.
 
 ```powershell
 irm https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.ps1 | iex
-php arranger.php require vendor/package
+php arranger require vendor/package
 ```
 
 ## Pin a different version
@@ -42,9 +42,9 @@ In PowerShell, set `$env:ARRANGER_VERSION = 'main'` before piping the `main/inst
 Download the tagged script into the project root, then create the small version sidecar so `version` can verify the downloaded source:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/0.1.0/arranger.php -o arranger.php
-php -r '$file = "arranger.php"; file_put_contents("arranger.version.json", json_encode(["version" => "0.1.0", "source_sha256" => hash_file("sha256", $file)]) . "\n");'
-php arranger.php require vendor/package
+curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/0.1.0/arranger.php -o arranger
+php -r '$file = "arranger"; file_put_contents("arranger.version.json", json_encode(["version" => "0.1.0", "source_sha256" => hash_file("sha256", $file)]) . "\n");'
+php arranger require vendor/package
 ```
 
 The installers are recommended because they also check PHP syntax and handle the sidecar for you.
@@ -63,7 +63,7 @@ php tools/arranger/arranger.php require vendor/package
 You can place Arranger in a tools directory and invoke it from your project root:
 
 ```sh
-php tools/arranger.php require vendor/package
+php tools/arranger require vendor/package
 ```
 
 The current working directory determines the project root and generated `base_path()`. Do not `cd` into `tools/` before running the command.

@@ -10,7 +10,7 @@ if (-not (Get-Command php -ErrorAction SilentlyContinue)) {
     throw 'PHP CLI is required to install Arranger.'
 }
 
-$destination = Join-Path (Get-Location).Path 'arranger.php'
+$destination = Join-Path (Get-Location).Path 'arranger'
 $metadata = Join-Path (Get-Location).Path 'arranger.version.json'
 $temporary = "$destination.tmp-$PID"
 $metadataTemporary = "$metadata.tmp-$PID"
@@ -37,7 +37,7 @@ try {
 
     Move-Item -Force $temporary $destination
     Move-Item -Force $metadataTemporary $metadata
-    Write-Host "Arranger $version installed. Try: php arranger.php require vendor/package"
+Write-Host "Arranger $version installed. Try: php arranger require vendor/package"
 }
 finally {
     if (Test-Path $temporary) { Remove-Item -Force $temporary }

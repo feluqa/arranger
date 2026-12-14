@@ -3,13 +3,13 @@
 Run commands from the PHP project root, just as you would with Composer.
 
 ```sh
-php arranger.php require psr/log
-php arranger.php install
-php arranger.php update psr/log
-php arranger.php remove psr/log
-php arranger.php autoload
-php arranger.php audit
-php arranger.php list
+php arranger require psr/log
+php arranger install
+php arranger update psr/log
+php arranger remove psr/log
+php arranger autoload
+php arranger audit
+php arranger list
 ```
 
 Use `--dev` to add, install, or update development requirements. `add` registers local PHP files in the generated autoloader. `self update` updates Arranger itself; `version` shows its source version and the project's PHP runtime.

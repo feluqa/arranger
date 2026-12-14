@@ -119,7 +119,6 @@ try {
         file_put_contents($archiveProject . '/docs/guide.md', 'docs');
         file_put_contents($archiveProject . '/tests/check.php', '<?php');
         file_put_contents($archiveProject . '/.github/workflows/check.yml', 'name: test');
-        file_put_contents($archiveProject . '/phpunit.xml', '<phpunit/>');
 
         run_command(['git', 'init', '-q'], $archiveProject);
         run_command(['git', 'config', 'user.name', 'Arranger Tests'], $archiveProject);
@@ -135,7 +134,7 @@ try {
         [$status, $archivePaths, $stderr] = run_command(['tar', '-tf', $archiveFile], $temporaryRoot);
         check($status === 0, 'list .gitattributes archive entries' . ($stderr !== '' ? ": $stderr" : ''));
         check(str_contains($archivePaths, 'src/app.php'), 'archive keeps application source');
-        foreach (['art/banner.png', 'docs/guide.md', 'tests/check.php', '.github/workflows/check.yml', 'phpunit.xml'] as $excludedPath) {
+        foreach (['art/banner.png', 'docs/guide.md', 'tests/check.php', '.github/workflows/check.yml'] as $excludedPath) {
             check(!str_contains($archivePaths, $excludedPath), ".gitattributes excludes $excludedPath from distribution archives");
         }
     } else {

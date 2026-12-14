@@ -17,8 +17,8 @@ if ! command -v php >/dev/null 2>&1; then
     exit 1
 fi
 
-destination=./arranger.php
-temporary=./.arranger.php.tmp.$$
+destination=./arranger
+temporary=./.arranger.tmp.$$
 metadata=./arranger.version.json
 metadata_temporary=./.arranger.version.json.tmp.$$
 url="https://raw.githubusercontent.com/feluqa/arranger/$version/arranger.php"
@@ -54,4 +54,4 @@ mv -f "$temporary" "$destination"
 mv -f "$metadata_temporary" "$metadata"
 chmod +x "$destination" 2>/dev/null || true
 
-printf 'Arranger %s installed. Try: php arranger.php require vendor/package\n' "$version"
+printf 'Arranger %s installed. Try: php arranger require vendor/package\n' "$version"

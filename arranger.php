@@ -57,13 +57,13 @@ function supports_parallel_curl(): bool {
  * Resolves the version from the checked-out Git source or verified release metadata.
  *
  * Standalone updates store a tag beside the script and bind it to the source hash.
- * Editable source trees report their commit and whether arranger.php is modified.
+ * Editable source trees report their commit and whether the CLI source is modified.
  *
  * @since 0.1.0
  * @link https://github.com/feluqa/arranger/tags
  */
 function arranger_version(): string {
-    $sourceFile = BASE_PATH . '/arranger.php';
+    $sourceFile = __FILE__;
     $sourceHash = is_file($sourceFile) ? hash_file('sha256', $sourceFile) : false;
     $versionFile = BASE_PATH . '/arranger.version.json';
     if (is_string($sourceHash) && is_file($versionFile)) {
@@ -81,7 +81,7 @@ function arranger_version(): string {
     if (has('git')) {
         [$tagStatus, $tag] = sh(['git', '-C', BASE_PATH, 'describe', '--tags', '--exact-match', 'HEAD'], null, true);
         [$commitStatus, $commit] = sh(['git', '-C', BASE_PATH, 'rev-parse', '--short=12', 'HEAD'], null, true);
-        [$dirtyStatus, $dirty] = sh(['git', '-C', BASE_PATH, 'status', '--porcelain', '--', 'arranger.php'], null, true);
+        [$dirtyStatus, $dirty] = sh(['git', '-C', BASE_PATH, 'status', '--porcelain', '--', basename($sourceFile)], null, true);
         $suffix = $dirtyStatus === 0 && $dirty !== '' ? '+modified' : '';
         if ($tagStatus === 0 && $tag !== '') return $tag . $suffix;
         if ($commitStatus === 0 && $commit !== '') return 'dev-' . $commit . $suffix;
@@ -1468,7 +1468,7 @@ function cmd_help(): void {
         ['run [script] [args]', 'Run a script ("run" alone lists them)'],
         ['list', 'List locked packages'],
     ] as [$cmd, $desc]) printf("  %s %s\n", c('36', str_pad($cmd, 24)), $desc);
-    echo "\n" . c('1', 'CONFIGURATION') . "\n  config/arranger.php (generated beside arranger.php on first run)\n";
+    echo "\n" . c('1', 'CONFIGURATION') . "\n  config/arranger.php (generated beside arranger on first run)\n";
     echo "  Environment overrides: ARRANGER_VENDOR_DIR, ARRANGER_REPO_URL, ARRANGER_USER_AGENT, NO_COLOR, ARRANGER_PROFILE\n";
     echo "  Secret: GITHUB_TOKEN is read only from the environment and is never saved to config.\n";
     echo "  Cache: per-project metadata under ~/.feluqa/php-arranger; --dev includes require-dev.\n";
@@ -1479,7 +1479,7 @@ function cmd_help(): void {
 $args = array_values(array_filter(array_slice($argv, 1), static fn(string $arg): bool => $arg !== '--profile'));
 $cmd = array_shift($args) ?? 'help';
 if (in_array($cmd, ['version', '--version', '-V'], true)) {
-    if ($args) fail('usage: arranger.php --version', 2);
+    if ($args) fail('usage: arranger --version', 2);
     cmd_version();
     exit;
 }
@@ -1522,7 +1522,7 @@ switch ($cmd) {
         run_script($name, $args, $all);
         break;
     default:
-        $all = scripts(); // shortcut: "arranger.php test" == "run test"
+        $all = scripts(); // shortcut: "arranger test" == "run test"
         if (!isset($all[$cmd])) {
             $known = ['add', 'require', 'remove', 'install', 'update', 'audit', 'self', 'version', 'autoload', 'run', 'list', 'help'];
             $closest = null;

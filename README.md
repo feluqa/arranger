@@ -6,7 +6,7 @@
 
 Arranger is a lightweight, single-file PHP dependency manager for projects that use Composer packages. It can read Composer-style metadata without requiring Composer itself.
 
-* **Small and explicit:** keep `arranger.php` in your project and choose the dependencies you need.
+* **Small and explicit:** keep `arranger` in your project and choose the dependencies you need.
 * **Composer ecosystem:** install packages from Packagist or Git and generate an autoloader.
 * **Profileable:** measure install time with built-in profiling.
 * **Safer installs:** check Packagist security advisories and ask before trusting unlisted packages.
@@ -23,21 +23,21 @@ With `curl`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.sh | sh
-php arranger.php
+php arranger
 ```
 
 With `wget`:
 
 ```sh
 wget -qO- https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.sh | sh
-php arranger.php
+php arranger
 ```
 
 With Windows PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.ps1 | iex
-php arranger.php
+php arranger
 ```
 
 ## Documentation
