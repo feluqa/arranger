@@ -792,9 +792,9 @@ function apply(array $m, array $packages, string $tmp, bool $save, string $event
 }
 
 function cmd_install(array $args, string $tmp): void {
-    if ($args) { cmd_add($args, $tmp); return; }
+    if ($args) { cmd_require($args, $tmp); return; }
     $m = manifest();
-    if (empty($m['require'])) fail('nothing to install. Start with: add vendor/package');
+    if (empty($m['require'])) fail('nothing to install. Start with: require vendor/package');
     $lock = read_json('dependencies.lock');
     if (($lock['content-hash'] ?? '') === content_hash($m)) {
         $packages = $lock['packages'];
@@ -805,8 +805,8 @@ function cmd_install(array $args, string $tmp): void {
     apply($m, $packages, $tmp, !is_file('dependencies.json'), 'post-install-cmd');
 }
 
-function cmd_add(array $args, string $tmp): void {
-    if (!$args) fail('usage: add <vendor/pkg[:constraint] | php[:constraint] | ext-name | git-url[#ref]>...', 2);
+function cmd_require(array $args, string $tmp): void {
+    if (!$args) fail('usage: require <vendor/pkg[:constraint] | php[:constraint] | ext-name | git-url[#ref]>...', 2);
     $m = manifest();
     $guess = $unlock = [];
     foreach ($args as $arg) {
@@ -831,7 +831,7 @@ function cmd_add(array $args, string $tmp): void {
             $m['require'][$name] = $con;
             $unlock[$name] = true;
             continue;
-        } elseif (isset($name, $guess[$name])) { // "add vendor/pkg ^1.2" syntax
+        } elseif (isset($name, $guess[$name])) { // "require vendor/pkg ^1.2" syntax
             $m['require'][$name] = $arg;
             unset($guess[$name]);
             continue;
@@ -849,6 +849,28 @@ function cmd_add(array $args, string $tmp): void {
     apply($m, $packages, $tmp, true, 'post-install-cmd');
 }
 
+function cmd_add(array $args): void {
+    if (!$args) fail('usage: add <local-file.php>...', 2);
+    $root = realpath(getcwd());
+    if ($root === false) fail('cannot resolve project directory');
+    $m = manifest();
+    $files = $m['autoload']['files'] ?? [];
+    if (!is_array($files)) $files = [];
+    foreach ($args as $arg) {
+        $path = realpath($root . '/' . $arg);
+        if ($path === false || !is_file($path) || strtolower(pathinfo($path, PATHINFO_EXTENSION)) !== 'php') {
+            fail("local PHP file does not exist: $arg", 2);
+        }
+        if (!str_starts_with($path, $root . DIRECTORY_SEPARATOR)) fail("file must be inside the project: $arg", 2);
+        $relative = str_replace(DIRECTORY_SEPARATOR, '/', substr($path, strlen($root) + 1));
+        if (!in_array($relative, $files, true)) $files[] = $relative;
+    }
+    $m['autoload']['files'] = array_values($files);
+    write_json('dependencies.json', $m);
+    write_lock($m, locked_packages());
+    dump_with_hook();
+}
+
 function cmd_update(array $args, string $tmp): void {
     $m = manifest();
     $unlock = [];
@@ -863,10 +885,17 @@ function cmd_update(array $args, string $tmp): void {
 function cmd_remove(array $args, string $tmp): void {
     if (!$args) fail('usage: remove <vendor/pkg>...', 2);
     $m = manifest();
+    $files = $m['autoload']['files'] ?? [];
+    $removeFiles = [];
     foreach ($args as $a) {
-        if (!isset($m['require'][$a])) fail("$a is not a direct dependency", 2);
+        if (in_array($a, $files, true)) {
+            $removeFiles[] = $a;
+            continue;
+        }
+        if (!isset($m['require'][$a])) fail("$a is not a direct dependency or autoload file", 2);
         unset($m['require'][$a]);
     }
+    if ($removeFiles) $m['autoload']['files'] = array_values(array_diff($files, $removeFiles));
     // No network needed: keep only what is still reachable from the remaining requirements.
     $lock = locked_packages();
     $alias = [];
@@ -897,7 +926,8 @@ function cmd_list(): void {
 function cmd_help(): void {
     echo c('1;34', 'ARRANGER') . "  Fast PHP dependency manager for Composer projects\n\n" . c('1', 'COMMANDS') . "\n";
     foreach ([
-        ['add <pkg|platform|git-url>...', 'Add Composer packages or platform requirements'],
+        ['add <local-file.php>...', 'Add local PHP files to the autoloader'],
+        ['require <pkg|platform|git-url>...', 'Require Composer packages or platform requirements'],
         ['remove <pkg>...', 'Remove dependencies and their orphans'],
         ['install', 'Install exactly what dependencies.lock says'],
         ['update [pkg...]', 'Update all, or only the given packages'],
@@ -922,14 +952,15 @@ putenv('PATH=' . setting('vendor_dir', 'ARRANGER_VENDOR_DIR', 'vendor') . '/bin'
 
 /* staging lives next to vendor/ so that rename() never crosses filesystems */
 $tmp = null;
-if (in_array($cmd, ['add', 'install', 'update', 'remove'], true)) {
+if (in_array($cmd, ['require', 'install', 'update', 'remove'], true)) {
     $tmp = vendor() . '/.arranger-tmp-' . getmypid();
     mkdir($tmp);
     register_shutdown_function('rrm', $tmp);
 }
 
 switch ($cmd) {
-    case 'add':      cmd_add($args, $tmp); break;
+    case 'add':      cmd_add($args); break;
+    case 'require':  cmd_require($args, $tmp); break;
     case 'install':  cmd_install($args, $tmp); break;
     case 'update':   cmd_update($args, $tmp); break;
     case 'remove':   cmd_remove($args, $tmp); break;
@@ -944,6 +975,15 @@ switch ($cmd) {
         break;
     default:
         $all = scripts(); // shortcut: "arranger.php test" == "run test"
-        if (!isset($all[$cmd])) fail("unknown command '$cmd' (see help)", 2);
+        if (!isset($all[$cmd])) {
+            $known = ['add', 'require', 'remove', 'install', 'update', 'autoload', 'run', 'list', 'help'];
+            $closest = null;
+            $distance = 3;
+            foreach ($known as $candidate) {
+                $current = levenshtein($cmd, $candidate);
+                if ($current < $distance) { $distance = $current; $closest = $candidate; }
+            }
+            fail("unknown command '$cmd' (see help)" . ($closest !== null ? ". Did you mean '$closest'?" : ''), 2);
+        }
         run_script($cmd, $args, $all);
 }

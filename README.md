@@ -19,7 +19,7 @@ Run Arranger from the root of the PHP project you want to manage:
 
 ```sh
 cd /path/to/project
-php /path/to/arranger-php/arranger.php add league/uri-components
+php /path/to/arranger-php/arranger.php require league/uri-components
 php /path/to/arranger-php/arranger.php install
 ```
 
@@ -38,7 +38,8 @@ Arranger does not scan application code to guess which packages are needed. You 
 ## Commands
 
 ```text
-arranger.php add <package[:constraint] | git-url[#ref]>...
+arranger.php add <local-file.php>...
+arranger.php require <package[:constraint] | platform | git-url[#ref]>...
 arranger.php remove <package>...
 arranger.php install
 arranger.php update [package...]
@@ -50,12 +51,13 @@ arranger.php list
 Examples:
 
 ```sh
-php /path/to/arranger-php/arranger.php add psr/log:^3.0
-php /path/to/arranger-php/arranger.php add ext-ctype
-php /path/to/arranger-php/arranger.php add php:^8.5
+php /path/to/arranger-php/arranger.php require psr/log:^3.0
+php /path/to/arranger-php/arranger.php require ext-ctype
+php /path/to/arranger-php/arranger.php require php:^8.5
 # Shorthand for the Composer constraint php:^8.5:
-php /path/to/arranger-php/arranger.php add php-8.5
-php /path/to/arranger-php/arranger.php add github:vendor/library#v1.2.0
+php /path/to/arranger-php/arranger.php require php-8.5
+php /path/to/arranger-php/arranger.php require github:vendor/library#v1.2.0
+php /path/to/arranger-php/arranger.php add app/bootstrap.php
 php /path/to/arranger-php/arranger.php update psr/log
 php /path/to/arranger-php/arranger.php autoload -o
 ```
