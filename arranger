@@ -24,7 +24,10 @@ function warn(string $m): void { fwrite(STDERR, c('33', '[WARN]') . " $m\n"); }
 function fail(string $m, int $code = 1): never { fwrite(STDERR, c('1;31', 'Error:') . " $m\n"); exit($code); }
 
 /* ---------------------------------------------------------------- system */
-/** @throws \ValueError */
+/**
+ * @return array{int, string, string}
+ * @throws \ValueError
+ */
 function sh(array $cmd, ?string $cwd = null, bool $quiet = false): array {
     $tmp = tempnam(sys_get_temp_dir(), 'arranger');
     if ($tmp === false) fail('cannot create a temporary file');
@@ -35,9 +38,8 @@ function sh(array $cmd, ?string $cwd = null, bool $quiet = false): array {
     $code = proc_close($p);
     $err = trim((string) file_get_contents($tmp));
     unlink($tmp);
-    $GLOBALS['arranger_last_command_error'] = $err;
     if ($code !== 0 && !$quiet && $err !== '') warn($err);
-    return [$code, trim((string) $out)];
+    return [$code, trim((string) $out), $err];
 }
 
 function has(string $bin): bool {
@@ -91,11 +93,100 @@ function arranger_version(): string {
     return 'source-' . (is_string($sourceHash) ? substr($sourceHash, 0, 12) : 'unknown');
 }
 
-function fetch(string $url, ?string $to = null): ?string {
+/** @since 0.1.0 */
+enum NetworkFailureKind: string {
+    case Dns = 'dns';
+    case Connect = 'connect';
+    case Timeout = 'timeout';
+    case Unknown = 'unknown';
+}
+
+/**
+ * A classified network error from a package or metadata request.
+ *
+ * @since 0.1.0
+ */
+final class NetworkFailure {
+    public function __construct(
+        public readonly NetworkFailureKind $kind,
+        public readonly ?string $host = null,
+        public readonly ?int $code = null,
+        public readonly string $rawMessage = '',
+    ) {}
+
+    public function hint(): ?string {
+        $target = $this->host !== null && $this->host !== '' ? $this->host : 'the remote host';
+        return match ($this->kind) {
+            NetworkFailureKind::Dns => "DNS lookup failed for $target. Check your internet connection and DNS, then retry.",
+            NetworkFailureKind::Connect => "Could not connect to $target. Check your internet connection, routing, and service status, then retry.",
+            NetworkFailureKind::Timeout => "The connection to $target timed out. Check your internet connection, then retry.",
+            NetworkFailureKind::Unknown => null,
+        };
+    }
+}
+
+/**
+ * Holds a response body or the network failure that prevented the request.
+ *
+ * @since 0.1.0
+ */
+final class FetchResult {
+    public function __construct(
+        public readonly ?string $body,
+        public readonly ?NetworkFailure $failure = null,
+    ) {}
+}
+
+function extract_host_from_url(string $url): ?string {
+    $host = parse_url(trim($url), PHP_URL_HOST);
+    return is_string($host) && $host !== '' ? trim($host, '[]') : null;
+}
+
+function extract_host_from_message(string $message): ?string {
+    $pattern = '~(?:could not resolve host|could not resolve proxy|unable to resolve host(?: address)?|failed to connect to)\s*:?[ ]*[\'"‘“]?([^\s,;()\'"’”]+)~i';
+    if (preg_match($pattern, $message, $match) !== 1) return null;
+    $host = trim($match[1], " \t\n\r\0\x0B[]'\"‘’“”.,:;");
+    return $host !== '' ? $host : null;
+}
+
+/** Classify cURL exit codes first, then fall back to portable client messages. */
+/**
+ * Classifies a transfer failure using cURL's exit code or client diagnostics.
+ *
+ * @since 0.1.0
+ */
+function classify_fetch_failure(string $url, string $message, ?int $curlErrno = null): NetworkFailure {
+    $kind = match ($curlErrno) {
+        5, 6 => NetworkFailureKind::Dns,
+        7 => NetworkFailureKind::Connect,
+        28 => NetworkFailureKind::Timeout,
+        default => NetworkFailureKind::Unknown,
+    };
+    $normalized = strtolower($message);
+    if ($kind === NetworkFailureKind::Unknown) {
+        if (preg_match('~could not resolve|unable to resolve|name or service not known|temporary failure in name resolution|nxdomain~', $normalized)) {
+            $kind = NetworkFailureKind::Dns;
+        } elseif (preg_match('~failed to connect|connection refused|network is unreachable|no route to host~', $normalized)) {
+            $kind = NetworkFailureKind::Connect;
+        } elseif (preg_match('~timed out|timeout|etimedout~', $normalized)) {
+            $kind = NetworkFailureKind::Timeout;
+        }
+    }
+
+    return new NetworkFailure(
+        $kind,
+        extract_host_from_message($message) ?? extract_host_from_url($url),
+        $curlErrno,
+        $message,
+    );
+}
+
+function fetch(string $url, ?string $to = null): FetchResult {
     $ua = setting('user_agent', 'ARRANGER_USER_AGENT', 'Arranger (+https://github.com/feluqa/arranger)');
     $token = getenv('GITHUB_TOKEN');
     $auth = $token && parse_url($url, PHP_URL_HOST) === 'api.github.com' ? "Authorization: Bearer $token" : null;
-    if (has('curl')) {
+    $usesCurl = has('curl');
+    if ($usesCurl) {
         $cmd = ['curl', '-fsSL', '--connect-timeout', '4', '--max-time', '12', '--retry', '0', '-A', $ua];
         if ($auth) array_push($cmd, '-H', $auth);
         if ($to) array_push($cmd, '-o', $to);
@@ -106,35 +197,9 @@ function fetch(string $url, ?string $to = null): ?string {
         fail('neither curl nor wget is available');
     }
     array_push($cmd, '--', $url);
-    [$code, $out] = sh($cmd);
-    $GLOBALS['arranger_last_fetch_error'] = $code === 0 ? '' : (string) ($GLOBALS['arranger_last_command_error'] ?? '');
-    $GLOBALS['arranger_last_fetch_url'] = $url;
-    return $code === 0 ? $out : null;
-}
-
-/** Returns a useful hint for common DNS and connectivity failures. */
-function fetch_network_error_hint(?string $url = null): ?string {
-    $error = strtolower((string) ($GLOBALS['arranger_last_fetch_error'] ?? ''));
-    $url ??= (string) ($GLOBALS['arranger_last_fetch_url'] ?? '');
-    $host = parse_url($url, PHP_URL_HOST);
-    $host = is_string($host) ? $host : 'the remote host';
-    if (preg_match('~could not resolve host:\s*([^\s]+)~', $error, $match)) {
-        $host = rtrim($match[1], '.:,');
-    } elseif (preg_match('~failed to connect to\s+([^\s]+)~', $error, $match)) {
-        $host = rtrim($match[1], '.:,');
-    }
-
-    if (preg_match('~curl:\s*\((5|6)\)|could not resolve|unable to resolve|name or service not known|temporary failure in name resolution~', $error)) {
-        return "DNS lookup failed for $host. Check your internet connection and DNS, then retry.";
-    }
-    if (preg_match('~curl:\s*\(7\)|failed to connect|connection refused|network is unreachable|no route to host~', $error)) {
-        return "Could not connect to $host. Check your internet connection, then retry.";
-    }
-    if (preg_match('~curl:\s*\(28\)|timed out|timeout~', $error)) {
-        return "The connection to $host timed out. Check your internet connection, then retry.";
-    }
-
-    return null;
+    [$code, $out, $error] = sh($cmd);
+    if ($code === 0) return new FetchResult($out);
+    return new FetchResult(null, classify_fetch_failure($url, $error, $usesCurl ? $code : null));
 }
 
 function rrm(string $path): void {
@@ -504,8 +569,9 @@ function metadata(string $name, bool $includeDev = false): array {
         $raw = ArrangerCache::metadata($key);
         if ($raw === null) {
             info("Querying Packagist metadata for $key...");
-            $raw = fetch("$repo/p2/$key.json");
-            if ($raw === null && ($hint = fetch_network_error_hint()) !== null) {
+            $response = fetch("$repo/p2/$key.json");
+            $raw = $response->body;
+            if ($raw === null && ($hint = $response->failure?->hint()) !== null) {
                 fail("Cannot reach the package registry: $hint");
             }
             if ($raw !== null) ArrangerCache::rememberMetadata($key, $raw);
@@ -546,9 +612,10 @@ function audit_security(array $packages): void {
             $query = implode('&', array_map(static fn(string $name): string => 'packages%5B%5D=' . rawurlencode($name), $chunk));
             $url = 'https://packagist.org/api/security-advisories/?' . $query;
             info('Checking Packagist security advisories for ' . count($chunk) . ' package(s)...');
-            $body = fetch($url);
+            $response = fetch($url);
+            $body = $response->body;
             if ($body === null) {
-                $hint = fetch_network_error_hint();
+                $hint = $response->failure?->hint();
                 if ($hint !== null) fail("security check failed: cannot reach Packagist. $hint");
                 fail("security check failed: Packagist advisory feed is unavailable. Retry later or set security_check to false in config/arranger.php");
             }
@@ -863,11 +930,12 @@ function sync(array $packages, string $tmp): void {
         $ua = setting('user_agent', 'ARRANGER_USER_AGENT', 'Arranger (+https://github.com/feluqa/arranger)');
         $cmd = ['curl', '--parallel', '--parallel-immediate', '--parallel-max', '8', '-fsSL', '--connect-timeout', '4', '--max-time', '30', '--retry', '0', '-A', $ua];
         foreach ($downloads as $job) array_push($cmd, '--output', $job['zip'], '--url', $job['package']['url']);
-        [$code] = sh($cmd, null, false);
+        [$code, , $downloadError] = sh($cmd, null, false);
         if ($code !== 0) {
-            $GLOBALS['arranger_last_fetch_error'] = (string) ($GLOBALS['arranger_last_command_error'] ?? '');
-            $failedUrl = (string) (reset($downloads)['package']['url'] ?? '');
-            $hint = fetch_network_error_hint($failedUrl);
+            $firstDownload = reset($downloads);
+            $failedUrl = (string) ($firstDownload['package']['url'] ?? '');
+            $failure = classify_fetch_failure($failedUrl, $downloadError, $code);
+            $hint = $failure->hint();
             if ($hint !== null) fail("Cannot download packages: $hint");
             fail('one or more package downloads failed; check the GitHub rate limit or the remote archive URL');
         }
@@ -879,7 +947,12 @@ function sync(array $packages, string $tmp): void {
     } else {
         foreach ($downloads as $name => $job) {
             info("Downloading $name {$job['package']['version']}");
-            if (fetch($job['package']['url'], $job['zip']) === null) fail("download failed: {$job['package']['url']} (GitHub rate limit? set GITHUB_TOKEN)");
+            $response = fetch($job['package']['url'], $job['zip']);
+            if ($response->body === null) {
+                $hint = $response->failure?->hint();
+                if ($hint !== null) fail("Cannot download package $name: $hint");
+                fail("download failed: {$job['package']['url']} (GitHub rate limit? set GITHUB_TOKEN)");
+            }
         }
     }
     foreach ($downloads as $name => $job) {
@@ -1428,7 +1501,11 @@ function cmd_self_update(): void {
     $tagsUrl = 'https://api.github.com/repos/feluqa/arranger/tags?per_page=100';
     $current = arranger_version();
     info('Checking the latest Arranger tag on GitHub...');
-    $tagsJson = fetch($tagsUrl);
+    $tagsResponse = fetch($tagsUrl);
+    $tagsJson = $tagsResponse->body;
+    if ($tagsJson === null && ($hint = $tagsResponse->failure?->hint()) !== null) {
+        fail("Cannot check for Arranger updates: $hint");
+    }
     $tags = is_string($tagsJson) ? json_decode($tagsJson, true) : null;
     if (!is_array($tags) || !$tags) fail('no version tags are available from feluqa/arranger');
     $releases = [];
@@ -1458,8 +1535,10 @@ function cmd_self_update(): void {
     // immutable revision recorded in arranger.version.json.
     $url = 'https://raw.githubusercontent.com/feluqa/arranger/' . rawurlencode($releaseCommit) . '/arranger';
     info("Downloading Arranger $latest...");
-    if (fetch($url, $temporary) === null || !is_file($temporary) || filesize($temporary) === 0) {
+    $updateResponse = fetch($url, $temporary);
+    if ($updateResponse->body === null || !is_file($temporary) || filesize($temporary) === 0) {
         @unlink($temporary);
+        if (($hint = $updateResponse->failure?->hint()) !== null) fail("Cannot download the Arranger update: $hint");
         fail('could not download the Arranger update');
     }
     $source = file_get_contents($temporary);
