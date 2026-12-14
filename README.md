@@ -1,0 +1,108 @@
+# Arranger
+
+A small PHP dependency manager for projects that use Composer's `composer.json` format. Arranger aims to make common dependency installs quick and easy to profile, without requiring Composer itself at runtime.
+
+Arranger can read root `require` and autoload metadata from `composer.json`, resolve packages from Packagist, download distribution archives, install direct Git dependencies, write its own lockfile, and generate `vendor/autoload.php`.
+
+> Arranger is not a drop-in Composer replacement. It supports a focused subset of Composer behavior and writes `dependencies.lock`, not `composer.lock`. Review the compatibility notes before using it on an existing Composer project.
+
+## Requirements
+
+- PHP 8.1 or newer
+- `curl` or `wget` for package downloads
+- `unzip` for distribution archives
+- `git` for Git dependencies
+
+## Quick start
+
+Run Arranger from the root of the PHP project you want to manage:
+
+```sh
+cd /path/to/project
+php /path/to/arranger-php/arranger.php add league/uri-components
+php /path/to/arranger-php/arranger.php install
+```
+
+Or make the script executable and call it directly:
+
+```sh
+/path/to/arranger-php/arranger.php install
+```
+
+When the project has no `dependencies.json`, Arranger imports the root `require` entries from `composer.json`. Once `dependencies.json` exists, it becomes Arranger's manifest. The generated autoloader is `vendor/autoload.php` by default.
+
+## Commands
+
+```text
+arranger.php add <package[:constraint] | git-url[#ref]>...
+arranger.php remove <package>...
+arranger.php install
+arranger.php update [package...]
+arranger.php autoload [-o]
+arranger.php run [script] [args...]
+arranger.php list
+```
+
+Examples:
+
+```sh
+php /path/to/arranger-php/arranger.php add psr/log:^3.0
+php /path/to/arranger-php/arranger.php add github:vendor/library#v1.2.0
+php /path/to/arranger-php/arranger.php update psr/log
+php /path/to/arranger-php/arranger.php autoload -o
+```
+
+`install` resolves from `dependencies.json` and `dependencies.lock`. It does not consume `composer.lock`.
+
+## Profiling
+
+`--profile` reports total elapsed time to standard error in milliseconds. `ARRANGER_PROFILE=1` enables the same report.
+
+```sh
+php /path/to/arranger-php/arranger.php install --profile
+ARRANGER_PROFILE=1 php /path/to/arranger-php/arranger.php update
+```
+
+The runtime constants `ARRANGER_START` and `ARRANGER_END` contain `hrtime(true)` values in nanoseconds. `DEPENDENCIES_START` and `DEPENDENCIES_END` remain available as aliases for existing instrumentation.
+
+## Configuration
+
+On first run, Arranger creates `config/arranger.php` next to `arranger.php`. It contains non-secret defaults:
+
+```php
+<?php
+declare(strict_types=1);
+
+return [
+    'vendor_dir' => 'vendor',
+    'repository_url' => 'https://repo.packagist.org',
+    'user_agent' => 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0',
+];
+```
+
+Environment variables override the corresponding config values:
+
+- `ARRANGER_VENDOR_DIR`
+- `ARRANGER_REPO_URL`
+- `ARRANGER_USER_AGENT`
+- `NO_COLOR`
+- `ARRANGER_PROFILE`
+
+Set `GITHUB_TOKEN` in the environment for GitHub API authentication. Arranger never writes that token to its config file.
+
+## Composer compatibility
+
+Arranger currently supports a subset of Composer metadata:
+
+- Root `require` entries when no `dependencies.json` is present
+- Common version constraints and Packagist package metadata
+- Direct Git URLs and `github:`, `gitlab:`, or `bitbucket:` shorthand
+- PSR-4, PSR-0, classmap, and `files` autoload rules
+- Basic root scripts
+
+It does not currently provide Composer's full version solver, read `composer.lock`, honor all Composer manifest fields or custom `repositories`, or reproduce Composer's plugin and script event APIs. Composer-managed `vendor/` directories are refused by default; set `ARRANGER_VENDOR_DIR` to a separate location if you need to keep both tools in one project.
+
+## Security
+
+Only install packages you trust. Arranger downloads and extracts third-party archives, loads files listed in autoload metadata when the generated autoloader is required, and can execute project scripts through `run`. Git dependencies invoke the local `git` executable. Keep `GITHUB_TOKEN` in the environment, and point `vendor_dir` at a dedicated vendor directory.
+# arranger
