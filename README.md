@@ -4,7 +4,7 @@ A Lightweight Explicit Dependency Manager for PHP for projects that use Composer
 
 Arranger can read root `require` and autoload metadata from `composer.json`, resolve packages from Packagist, download distribution archives, install direct Git dependencies, write its own lockfile, and generate `vendor/autoload.php`.
 
-> Arranger is not a drop-in Composer replacement. It supports a focused subset of Composer behavior and writes `dependencies.lock`, not `composer.lock`. Review the compatibility notes before using it on an existing Composer project.
+> Arranger is not a drop-in Composer replacement. It supports a focused subset of Composer behavior and writes `dependencies.php.lock`, not `composer.lock`. Review the compatibility notes before using it on an existing Composer project.
 
 ## Requirements
 
@@ -70,7 +70,7 @@ php /path/to/arranger-php/arranger.php --version
 php /path/to/arranger-php/arranger.php autoload -o
 ```
 
-`install` resolves from `dependencies.php.json` and `dependencies.lock`. It does not consume `composer.lock`. Development requirements are excluded unless `--dev` is passed.
+`install` resolves from `dependencies.php.json` and `dependencies.php.lock`. It does not consume `composer.lock`. Development requirements are excluded unless `--dev` is passed.
 
 `version` and `--version` show Arranger's tag, PHP CLI runtime, the project's PHP constraint, project root, and repository URL.
 
@@ -111,7 +111,7 @@ declare(strict_types=1);
 
 return [
     'repository_url' => 'https://repo.packagist.org',
-    'user_agent' => 'Arranger/dev-main (+https://github.com/feluqa/arranger)',
+    'user_agent' => 'Arranger (+https://github.com/feluqa/arranger)',
     'metadata_ttl' => 3600,
     'store_source_code' => false,
     'download_sub_dependencies' => false,

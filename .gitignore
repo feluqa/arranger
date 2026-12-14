@@ -1,4 +1,5 @@
 vendor/
 dependencies.php.json
-dependencies.lock
+dependencies.php.lock
 arrange.metadatas
+arranger.version.json
