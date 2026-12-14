@@ -51,7 +51,7 @@ In PowerShell, set `$env:ARRANGER_VERSION = 'main'` before piping the `main/inst
 Download the tagged script into the project root, then create the small version sidecar so `version` can verify the downloaded source:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/0.1.0/arranger.php -o arranger
+curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/0.1.0/arranger -o arranger
 php -r '$file = "arranger"; file_put_contents("arranger.version.json", json_encode(["version" => "0.1.0", "source_sha256" => hash_file("sha256", $file)]) . "\n");'
 php arranger require vendor/package
 ```
@@ -72,7 +72,7 @@ Or clone a tagged source checkout there instead:
 
 ```bash
 git clone --depth 1 --branch 0.1.0 https://github.com/feluqa/arranger.git tools/arranger
-php tools/arranger/arranger.php require vendor/package
+php tools/arranger/arranger require vendor/package
 ```
 
 The script location controls where Arranger stores its own `config/arranger.php`; the current working directory controls the managed project's files and `base_path()`. In the `tools/` examples, run commands from the project root, not from inside `tools/`.

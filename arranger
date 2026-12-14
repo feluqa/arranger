@@ -35,6 +35,7 @@ function sh(array $cmd, ?string $cwd = null, bool $quiet = false): array {
     $code = proc_close($p);
     $err = trim((string) file_get_contents($tmp));
     unlink($tmp);
+    $GLOBALS['arranger_last_command_error'] = $err;
     if ($code !== 0 && !$quiet && $err !== '') warn($err);
     return [$code, trim((string) $out)];
 }
@@ -99,14 +100,36 @@ function fetch(string $url, ?string $to = null): ?string {
         if ($auth) array_push($cmd, '-H', $auth);
         if ($to) array_push($cmd, '-o', $to);
     } elseif (has('wget')) {
-        $cmd = ['wget', '-q', '--timeout=12', '--tries=1', '-U', $ua, '-O', $to ?? '-'];
+        $cmd = ['wget', '--timeout=12', '--tries=1', '-U', $ua, '-O', $to ?? '-'];
         if ($auth) $cmd[] = "--header=$auth";
     } else {
         fail('neither curl nor wget is available');
     }
     array_push($cmd, '--', $url);
     [$code, $out] = sh($cmd);
+    $GLOBALS['arranger_last_fetch_error'] = $code === 0 ? '' : (string) ($GLOBALS['arranger_last_command_error'] ?? '');
+    $GLOBALS['arranger_last_fetch_url'] = $url;
     return $code === 0 ? $out : null;
+}
+
+/** Returns a useful hint for common DNS and connectivity failures. */
+function fetch_network_error_hint(): ?string {
+    $error = strtolower((string) ($GLOBALS['arranger_last_fetch_error'] ?? ''));
+    $url = (string) ($GLOBALS['arranger_last_fetch_url'] ?? '');
+    $host = parse_url($url, PHP_URL_HOST);
+    $host = is_string($host) ? $host : 'the remote host';
+
+    if (preg_match('~curl:\s*\((5|6)\)|could not resolve|unable to resolve|name or service not known|temporary failure in name resolution~', $error)) {
+        return "DNS lookup failed for $host. Check your internet connection and DNS, then retry.";
+    }
+    if (preg_match('~curl:\s*\(7\)|failed to connect|connection refused|network is unreachable|no route to host~', $error)) {
+        return "Could not connect to $host. Check your internet connection, then retry.";
+    }
+    if (preg_match('~curl:\s*\(28\)|timed out|timeout~', $error)) {
+        return "The connection to $host timed out. Check your internet connection, then retry.";
+    }
+
+    return null;
 }
 
 function rrm(string $path): void {
@@ -477,6 +500,9 @@ function metadata(string $name, bool $includeDev = false): array {
         if ($raw === null) {
             info("Querying Packagist metadata for $key...");
             $raw = fetch("$repo/p2/$key.json");
+            if ($raw === null && ($hint = fetch_network_error_hint()) !== null) {
+                fail("Cannot reach the package registry: $hint");
+            }
             if ($raw !== null) ArrangerCache::rememberMetadata($key, $raw);
         }
         if ($raw === null) continue;
@@ -516,7 +542,11 @@ function audit_security(array $packages): void {
             $url = 'https://packagist.org/api/security-advisories/?' . $query;
             info('Checking Packagist security advisories for ' . count($chunk) . ' package(s)...');
             $body = fetch($url);
-            if ($body === null) fail("security check failed: Packagist advisory feed is unavailable. Retry later or set security_check to false in config/arranger.php");
+            if ($body === null) {
+                $hint = fetch_network_error_hint();
+                if ($hint !== null) fail("security check failed: cannot reach Packagist. $hint");
+                fail("security check failed: Packagist advisory feed is unavailable. Retry later or set security_check to false in config/arranger.php");
+            }
             ArrangerCache::rememberMetadata($cacheKey, $body);
         } else {
             info('Using cached Packagist security advisories for ' . count($chunk) . ' package(s)...');
@@ -1415,7 +1445,7 @@ function cmd_self_update(): void {
     }
     // Fetch by the API's commit SHA so the installed source is tied to the
     // immutable revision recorded in arranger.version.json.
-    $url = 'https://raw.githubusercontent.com/feluqa/arranger/' . rawurlencode($releaseCommit) . '/arranger.php';
+    $url = 'https://raw.githubusercontent.com/feluqa/arranger/' . rawurlencode($releaseCommit) . '/arranger';
     info("Downloading Arranger $latest...");
     if (fetch($url, $temporary) === null || !is_file($temporary) || filesize($temporary) === 0) {
         @unlink($temporary);

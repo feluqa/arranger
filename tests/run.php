@@ -10,7 +10,7 @@ declare(strict_types=1);
  */
 
 $projectRoot = dirname(__DIR__);
-$arranger = $projectRoot . DIRECTORY_SEPARATOR . 'arranger.php';
+$arranger = $projectRoot . DIRECTORY_SEPARATOR . 'arranger';
 $temporaryRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'arranger-tests-' . bin2hex(random_bytes(6));
 $passed = 0;
 

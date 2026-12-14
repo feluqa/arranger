@@ -14,7 +14,7 @@ $destination = Join-Path (Get-Location).Path 'arranger'
 $metadata = Join-Path (Get-Location).Path 'arranger.version.json'
 $temporary = "$destination.tmp-$PID"
 $metadataTemporary = "$metadata.tmp-$PID"
-$sourceUrl = "https://raw.githubusercontent.com/feluqa/arranger/$version/arranger.php"
+$sourceUrl = "https://raw.githubusercontent.com/feluqa/arranger/$version/arranger"
 
 try {
     Write-Host "Downloading Feluqa Arranger $version into $((Get-Location).Path)..."

@@ -21,7 +21,7 @@ destination=./arranger
 temporary=./.arranger.tmp.$$
 metadata=./arranger.version.json
 metadata_temporary=./.arranger.version.json.tmp.$$
-url="https://raw.githubusercontent.com/feluqa/arranger/$version/arranger.php"
+url="https://raw.githubusercontent.com/feluqa/arranger/$version/arranger"
 cleanup() {
     rm -f "$temporary" "$metadata_temporary"
 }
