@@ -1,7 +1,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$version = if ($env:ARRANGER_VERSION) { $env:ARRANGER_VERSION } else { '0.1.0' }
+$version = if ($env:ARRANGER_VERSION) { $env:ARRANGER_VERSION } else { 'main' }
 if ($version -notmatch '^[A-Za-z0-9._-]+$') {
     throw 'ARRANGER_VERSION may contain only letters, digits, dots, underscores, and hyphens.'
 }
@@ -14,7 +14,8 @@ $destination = Join-Path (Get-Location).Path 'arranger'
 $metadata = Join-Path (Get-Location).Path 'arranger.version.json'
 $temporary = "$destination.tmp-$PID"
 $metadataTemporary = "$metadata.tmp-$PID"
-$sourceUrl = "https://raw.githubusercontent.com/feluqa/arranger/$version/arranger"
+$sourceRef = if ($version -eq 'main') { 'refs/heads/main' } else { "refs/tags/$version" }
+$sourceUrl = "https://raw.githubusercontent.com/feluqa/arranger/$sourceRef/arranger"
 
 try {
     Write-Host "Downloading Feluqa Arranger $version into $((Get-Location).Path)..."

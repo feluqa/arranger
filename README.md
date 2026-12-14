@@ -24,21 +24,21 @@ Run an installer from your project's root. Use `curl` or `wget` on macOS/Linux, 
 With `curl`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.sh | sh
 php arranger
 ```
 
 With `wget`:
 
 ```sh
-wget -qO- https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.sh | sh
+wget -qO- https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.sh | sh
 php arranger
 ```
 
 With Windows PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.ps1 | iex
 php arranger
 ```
 

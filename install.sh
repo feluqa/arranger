@@ -1,10 +1,10 @@
 #!/bin/sh
 set -eu
 
-# Install the tagged single-file Arranger CLI into the current project.
-# Override ARRANGER_VERSION to install another tag or the main branch.
+# Install the single-file Arranger CLI into the current project.
+# Override ARRANGER_VERSION to pin a release tag instead of using main.
 
-version=${ARRANGER_VERSION:-0.1.0}
+version=${ARRANGER_VERSION:-main}
 case "$version" in
     ''|*[!A-Za-z0-9._-]*)
         printf '%s\n' 'Error: ARRANGER_VERSION may contain only letters, digits, dots, underscores, and hyphens.' >&2
@@ -21,7 +21,11 @@ destination=./arranger
 temporary=./.arranger.tmp.$$
 metadata=./arranger.version.json
 metadata_temporary=./.arranger.version.json.tmp.$$
-url="https://raw.githubusercontent.com/feluqa/arranger/$version/arranger"
+case "$version" in
+    main) source_ref=refs/heads/main ;;
+    *) source_ref="refs/tags/$version" ;;
+esac
+url="https://raw.githubusercontent.com/feluqa/arranger/$source_ref/arranger"
 cleanup() {
     rm -f "$temporary" "$metadata_temporary"
 }

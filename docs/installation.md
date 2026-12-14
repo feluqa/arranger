@@ -15,14 +15,14 @@ cd /path/to/my-php-project
 ### macOS and Linux
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.sh | sh
 php arranger require vendor/package
 ```
 
 If `curl` is unavailable, use `wget`:
 
 ```sh
-wget -qO- https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.sh | sh
+wget -qO- https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.sh | sh
 php arranger require vendor/package
 ```
 
@@ -32,27 +32,27 @@ The POSIX installer also works in Windows Git Bash and WSL.
 
 ```powershell
 Set-Location C:\path\to\my-php-project
-irm https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.ps1 | iex
 php arranger require vendor/package
 ```
 
 ## Pin a different version
 
-Replace `0.1.0` in the installer URL with a release tag. To try the current development branch, use `main`:
+The default installer downloads from the `main` branch. To pin the published `v0.1.0` release, run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/main/install.sh | ARRANGER_VERSION=main sh
+curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/tags/v0.1.0/install.sh | ARRANGER_VERSION=v0.1.0 sh
 ```
 
-In PowerShell, set `$env:ARRANGER_VERSION = 'main'` before piping the `main/install.ps1` URL to `iex`.
+In PowerShell, set `$env:ARRANGER_VERSION = 'v0.1.0'` before piping the `refs/tags/v0.1.0/install.ps1` URL to `iex`.
 
 ## Manual installation
 
 Download the tagged script into the project root, then create the small version sidecar so `version` can verify the downloaded source:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/0.1.0/arranger -o arranger
-php -r '$file = "arranger"; file_put_contents("arranger.version.json", json_encode(["version" => "0.1.0", "source_sha256" => hash_file("sha256", $file)]) . "\n");'
+curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/tags/v0.1.0/arranger -o arranger
+php -r '$file = "arranger"; file_put_contents("arranger.version.json", json_encode(["version" => "v0.1.0", "source_sha256" => hash_file("sha256", $file)]) . "\n");'
 php arranger require vendor/package
 ```
 
@@ -64,14 +64,14 @@ If you want the manager outside the project root, run its installer from `tools/
 
 ```sh
 mkdir -p tools
-(cd tools && curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.sh | sh)
+(cd tools && curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.sh | sh)
 php tools/arranger require vendor/package
 ```
 
 Or clone a tagged source checkout there instead:
 
 ```bash
-git clone --depth 1 --branch 0.1.0 https://github.com/feluqa/arranger.git tools/arranger
+git clone --depth 1 --branch v0.1.0 https://github.com/feluqa/arranger.git tools/arranger
 php tools/arranger/arranger require vendor/package
 ```
 
