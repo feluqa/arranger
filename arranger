@@ -1454,7 +1454,7 @@ function cmd_self_update(): void {
 }
 
 function cmd_help(): void {
-    echo c('1;34', 'ARRANGER') . "  Fast PHP dependency manager for Composer projects\n\n" . c('1', 'COMMANDS') . "\n";
+    echo c('1;34', 'ARRANGER') . "  The Lightweight Explicit Dependency Manager for PHP\n\n" . c('1', 'COMMANDS') . "\n";
     foreach ([
         ['add <local-file.php>...', 'Add local PHP files to the autoloader'],
         ['require [--dev] <pkg|platform|git-url>...', 'Require packages (use --dev for development requirements)'],
