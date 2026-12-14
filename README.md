@@ -15,7 +15,7 @@ Arranger is an early project and a focused alternative for small PHP sites and l
 
 Requires PHP 8.3.37 or newer, `curl` or `wget`, and `unzip` for package archives. Git is needed for Git-based dependencies. Run `php arranger php check` to compare your runtime with the latest PHP.net release for its branch and see which release branches PHP.net still maintains.
 
-Arranger uses one project manifest: if `composer.json` exists, Arranger reads and updates it directly. Otherwise, it creates `dependencies.php.json`. It never mirrors requirements into both files. Arranger-specific paths in Composer projects are stored under `extra.arranger.paths`.
+Arranger uses one project manifest: if `composer.json` exists, Arranger reads and updates it directly. Otherwise, it creates `dependencies.php.json`. It never mirrors requirements into both files. Arranger-specific paths use the same `extra.arranger.paths` structure in either manifest.
 
 ## How to get Arranger into your project
 

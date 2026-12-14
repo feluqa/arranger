@@ -261,16 +261,16 @@ function default_project_paths(): array {
  */
 function write_project_manifest(array $manifest): void {
     $manifest['require']['php'] ??= runtime_php_constraint();
-    $paths = array_replace(default_project_paths(), is_array($manifest['paths'] ?? null) ? $manifest['paths'] : []);
+    $configuredPaths = $manifest['paths'] ?? $manifest['extra']['arranger']['paths'] ?? [];
+    $paths = array_replace(default_project_paths(), is_array($configuredPaths) ? $configuredPaths : []);
+    if (!is_array($manifest['extra'] ?? null)) $manifest['extra'] = [];
+    if (!is_array($manifest['extra']['arranger'] ?? null)) $manifest['extra']['arranger'] = [];
+    $manifest['extra']['arranger']['paths'] = $paths;
+    unset($manifest['paths']);
     if (is_file('composer.json')) {
-        if (!is_array($manifest['extra'] ?? null)) $manifest['extra'] = [];
-        if (!is_array($manifest['extra']['arranger'] ?? null)) $manifest['extra']['arranger'] = [];
-        $manifest['extra']['arranger']['paths'] = $paths;
-        unset($manifest['paths']);
         write_json('composer.json', $manifest);
         return;
     }
-    $manifest['paths'] = $paths;
     if (!is_array($manifest['config'] ?? null)) $manifest['config'] = [];
     $manifest['config']['vendor-dir'] ??= 'vendor';
     write_json(dependency_file(), $manifest);
@@ -896,9 +896,7 @@ function manifest(): array {
         $warnedAboutTwoManifests = true;
     }
     $manifest = read_json(project_manifest_file());
-    $paths = is_file('composer.json')
-        ? ($manifest['extra']['arranger']['paths'] ?? [])
-        : ($manifest['paths'] ?? []);
+    $paths = $manifest['extra']['arranger']['paths'] ?? [];
     $manifest['require'] ??= [];
     $manifest['require']['php'] ??= runtime_php_constraint();
     $manifest['paths'] = array_replace(default_project_paths(), is_array($paths) ? $paths : []);
@@ -1195,8 +1193,27 @@ final class PlatformCheckGenerator {
     }
 
     public static function generate(array $requirements): string {
+        $extensionStates = [];
+        foreach (array_keys($requirements) as $name) {
+            if (!str_starts_with($name, 'ext-')) continue;
+            $extension = substr($name, 4);
+            $extensionStates[] = var_export($name . ':', true)
+                . ' . (extension_loaded(' . var_export($extension, true) . ')
+                    ? (string) phpversion(' . var_export($extension, true) . ')
+                    : \'missing\')';
+        }
+        $extensionFingerprint = $extensionStates ? implode(" . '|' . ", $extensionStates) : "'none'";
         $code = <<<'PHP'
-if (!class_exists('ArrangerGeneratedPlatformCheck', false)) {
+(static function (): void {
+    $checkFile = __FILE__ . '.check';
+    $runtimeState = 'arranger-platform-check-v1|' . PHP_VERSION . '|' . PHP_VERSION_ID . '|' . PHP_SAPI . '|'
+        . (defined('PHP_ZTS') && PHP_ZTS ? 'ZTS' : 'NTS') . '|' . PHP_INT_SIZE . '|'
+        . @@ARRANGER_EXTENSION_FINGERPRINT@@;
+    $signature = hash('sha256', @@ARRANGER_REQUIREMENTS_HASH@@ . '|' . $runtimeState);
+
+    if (is_file($checkFile) && @file_get_contents($checkFile) === $signature) return;
+
+    if (!class_exists('ArrangerGeneratedPlatformCheck', false)) {
     final class ArrangerGeneratedPlatformCheck {
         private static function norm(string $version): string {
             $parts = explode('-', ltrim(trim($version), 'vV'), 2);
@@ -1285,11 +1302,25 @@ if (!class_exists('ArrangerGeneratedPlatformCheck', false)) {
             }
         }
     }
-}
-ArrangerGeneratedPlatformCheck::check(@@ARRANGER_PLATFORM_REQUIREMENTS@@);
+    }
+    ArrangerGeneratedPlatformCheck::check(@@ARRANGER_PLATFORM_REQUIREMENTS@@);
+
+    // Atomically cache the successful check for this requirement set and PHP runtime.
+    $temporaryFile = $checkFile . '.tmp-' . getmypid();
+    if (@file_put_contents($temporaryFile, $signature, LOCK_EX) !== false) {
+        if (!@rename($temporaryFile, $checkFile)) @unlink($temporaryFile);
+    } else {
+        @unlink($temporaryFile);
+    }
+})();
 
 PHP;
-        return str_replace('@@ARRANGER_PLATFORM_REQUIREMENTS@@', var_export($requirements, true), $code);
+        $replacements = [
+            '@@ARRANGER_EXTENSION_FINGERPRINT@@' => $extensionFingerprint,
+            '@@ARRANGER_REQUIREMENTS_HASH@@' => var_export(hash('sha256', serialize($requirements)), true),
+            '@@ARRANGER_PLATFORM_REQUIREMENTS@@' => var_export($requirements, true),
+        ];
+        return str_replace(array_keys($replacements), array_values($replacements), $code);
     }
 }
 
