@@ -17,12 +17,27 @@ Requires PHP 8.1+, `curl` or `wget`, and `unzip` for package archives. Git is ne
 
 ## How to get Arranger into your project
 
-Start with the [installation guide](docs/installation.md) for one-pipe installs on macOS, Linux, and Windows PowerShell, plus manual and development installs.
+Run an installer from your project's root. Use `curl` or `wget` on macOS/Linux, or PowerShell on Windows. The [installation guide](docs/installation.md) covers pinned versions, Git Bash/WSL, and manual installation.
 
-From your project's root, the standard installer is:
+With `curl`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.sh | sh
+php arranger.php
+```
+
+With `wget`:
+
+```sh
+wget -qO- https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.sh | sh
+php arranger.php
+```
+
+With Windows PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.ps1 | iex
+php arranger.php
 ```
 
 ## Documentation

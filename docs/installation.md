@@ -11,6 +11,13 @@ curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.sh | 
 php arranger.php require vendor/package
 ```
 
+If `curl` is unavailable, use `wget`:
+
+```sh
+wget -qO- https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.sh | sh
+php arranger.php require vendor/package
+```
+
 The POSIX installer also works in Windows Git Bash and WSL.
 
 ## Windows PowerShell
