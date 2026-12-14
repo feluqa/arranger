@@ -108,6 +108,13 @@ return [
     'vendor_dir' => 'vendor',
     'repository_url' => 'https://repo.packagist.org',
     'user_agent' => 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0',
+    'paths' => [
+        'storage' => 'storage',
+        'tmp' => 'storage/tmp',
+        'cache' => 'storage/cache',
+        'logs' => 'storage/logs',
+        'config' => 'config',
+    ],
 ];
 PHP;
         write_file($file, $template . "\n");
@@ -235,6 +242,30 @@ function stability(string $v): string {
 }
 
 function platform(string $name): bool { return (bool) preg_match('~^(php(-.*)?|hhvm|ext-.*|lib-.*|composer(-.*)?)$~', $name); }
+
+function validate_platform_requirement(string $name, string $constraint): void {
+    if ($name === 'php') {
+        if (!satisfies(norm(PHP_VERSION), $constraint)) {
+            fail("PHP " . PHP_VERSION . " does not satisfy the requested constraint '$constraint'.");
+        }
+        return;
+    }
+
+    if (str_starts_with($name, 'ext-')) {
+        $extension = substr($name, 4);
+        if (!extension_loaded($extension)) fail("required PHP extension '$extension' is not loaded.");
+        $version = phpversion($extension);
+        if ($constraint !== '*' && is_string($version) && $version !== '' && !satisfies(norm($version), $constraint)) {
+            fail("PHP extension '$extension' version $version does not satisfy '$constraint'.");
+        }
+        return;
+    }
+
+    if ($name === 'hhvm' && !defined('HHVM_VERSION')) fail('HHVM is not running.');
+    if (str_starts_with($name, 'lib-') || str_starts_with($name, 'composer')) {
+        warn("cannot verify platform version for '$name'; recording the requirement without a version check");
+    }
+}
 
 /* ---------------------------------------------------------------- sources */
 function metadata(string $name): array {
@@ -398,7 +429,7 @@ function manifest(): array {
     if (is_file('dependencies.json')) return read_json('dependencies.json');
     $m = [];
     if (is_file('composer.json')) { // first run on a composer project: import its requirements
-        foreach (read_json('composer.json')['require'] ?? [] as $n => $con) if (!platform($n)) $m['require'][$n] = $con;
+        foreach (read_json('composer.json')['require'] ?? [] as $n => $con) $m['require'][$n] = $con;
         if ($m) info('Imported requirements from composer.json');
     }
     return $m;
@@ -484,16 +515,19 @@ function resolve(array $m, string $tmp, array $unlock = [], bool $all = false): 
     $cons = [];
     $require = $m['require'] ?? [];
     uasort($require, fn($a, $b) => is_git($b) <=> is_git($a)); // git roots win
-    foreach ($require as $n => $con) if (!platform($n)) $cons[check_name($n)][] = [$con, 'root'];
+    foreach ($require as $n => $con) {
+        if (platform($n)) validate_platform_requirement($n, $con);
+        else $cons[check_name($n)][] = [$con, 'root'];
+    }
     info('Resolving dependencies...');
     $budget = 5000;
     $why = 'unknown';
     $result = solve([], $cons, $x, $budget, $why);
     if ($result === null) fail("cannot resolve: $why");
     foreach ($result as $name => $p) {
-        foreach (keys_of($p['require']) as $r) {
-            if (str_starts_with($r, 'ext-') && !extension_loaded(substr($r, 4))) warn("$name needs $r (not loaded)");
-            if (str_ends_with($r, '-implementation')) warn("$name needs a $r: add one yourself if missing");
+        foreach ($p['require'] as $requirement => $constraint) {
+            if (platform($requirement)) validate_platform_requirement($requirement, $constraint);
+            if (str_ends_with($requirement, '-implementation')) warn("$name needs a $requirement: add one yourself if missing");
         }
     }
     return $result;
@@ -552,12 +586,66 @@ function ordered(array $packages): array {
     return keys_of($done);
 }
 
-function dump_autoload(bool $optimizeProject = false): void {
+final class CommonFunctionsGenerator {
+    public static function generate(string $projectRoot, string $vendorPath, array $paths): string {
+        $projectPrefix = rtrim($projectRoot, '/') . '/';
+        $relativeVendor = str_starts_with($vendorPath, $projectPrefix)
+            ? substr($vendorPath, strlen($projectPrefix))
+            : '';
+        $vendorLevels = count(array_values(array_filter(explode('/', trim($relativeVendor, '/')), 'strlen')));
+        $rootExpression = $vendorLevels > 0
+            ? 'dirname(__DIR__, ' . $vendorLevels . ')'
+            : var_export($projectRoot, true);
+
+        $code = <<<'PHP'
+if (!function_exists('arranger_join_path')) {
+    function arranger_join_path(string $base, string $path = ''): string {
+        if ($path === '') return rtrim($base, '/') ?: '/';
+        if (str_starts_with($path, '/') || preg_match('~^[A-Za-z]:[\\/]~', $path)) return rtrim($path, '/') ?: '/';
+        return rtrim($base, '/') . '/' . ltrim($path, '/');
+    }
+}
+
+if (!function_exists('base_path')) {
+    function base_path(string $path = ''): string {
+        static $basePath = null;
+        $basePath ??= @@BASE_EXPRESSION@@;
+        return arranger_join_path($basePath, $path);
+    }
+}
+
+if (!function_exists('vendor_path')) {
+    function vendor_path(string $path = ''): string {
+        return arranger_join_path(__DIR__, $path);
+    }
+}
+PHP;
+        $code = str_replace('@@BASE_EXPRESSION@@', $rootExpression, $code);
+
+        $pathFunctions = [
+            'storage' => 'storage_path',
+            'tmp' => 'tmp_path',
+            'cache' => 'cache_path',
+            'logs' => 'logs_path',
+            'config' => 'config_path',
+        ];
+        foreach ($pathFunctions as $key => $function) {
+            $configuredPath = $paths[$key] ?? $key;
+            if (!is_string($configuredPath)) $configuredPath = $key;
+            $code .= "\n\nif (!function_exists('$function')) {\n    function $function(string \$path = ''): string {\n        return arranger_join_path(base_path(" . var_export($configuredPath, true) . "), \$path);\n    }\n}";
+        }
+
+        return $code . "\n\n";
+    }
+}
+
+final class ArrangerGenerator {
+    public static function generate(bool $optimizeProject = false): void {
     $vendor = vendor();
     $packages = locked_packages();
     $units = [];
     foreach (ordered($packages) as $n) $units[] = ["$vendor/$n", $packages[$n]['autoload'] ?? [], true];
-    $root = getcwd();
+    $root = realpath(getcwd()) ?: getcwd();
     $own = array_merge_recursive(read_json('composer.json')['autoload'] ?? [], read_json('dependencies.json')['autoload'] ?? []);
     $units[] = [$root, $own, $optimizeProject];
 
@@ -599,7 +687,12 @@ function dump_autoload(bool $optimizeProject = false): void {
     }
     ksort($map);
 
-    $code = "<?php\ndeclare(strict_types=1);\n\n// Auto-generated by arranger.php - do not edit\n(static function (): void {\n\$v = __DIR__;\n";
+    $code = "<?php\ndeclare(strict_types=1);\n\n// Auto-generated by Arranger - do not edit\n";
+    $code .= CommonFunctionsGenerator::generate($root, $vendor, settings()['paths'] ?? []);
+    $code .= "(static function (): void {\n";
+    $code .= "\$base_path = " . var_export($root, true) . ";\n";
+    // Rebase the generated class map in memory if the project was moved.
+    $code .= "if (base_path() !== \$base_path) {\n    \$base_path = base_path();\n}\n\$v = vendor_path();\n";
     $code .= "\$map = [\n";
     foreach ($map as $class => $file) $code .= var_export($class, true) . ' => ' . path_code($file, $vendor) . ",\n";
     $code .= "];\n";
@@ -648,6 +741,11 @@ PHP;
     $code .= "})();\n";
     write_file("$vendor/autoload.php", $code);
     ok("Autoloader ready: " . count($map) . ' classes mapped, ' . count($files) . ' file(s)');
+}
+}
+
+function dump_autoload(bool $optimizeProject = false): void {
+    ArrangerGenerator::generate($optimizeProject);
 }
 
 /* ---------------------------------------------------------------- scripts */
@@ -708,20 +806,31 @@ function cmd_install(array $args, string $tmp): void {
 }
 
 function cmd_add(array $args, string $tmp): void {
-    if (!$args) fail('usage: add <vendor/pkg[:constraint] | git-url[#ref]>...', 2);
+    if (!$args) fail('usage: add <vendor/pkg[:constraint] | php[:constraint] | ext-name | git-url[#ref]>...', 2);
     $m = manifest();
     $guess = $unlock = [];
     foreach ($args as $arg) {
+        if (preg_match('~^php-(\d+\.\d+(?:\.\d+)?)$~', $arg, $phpVersion)) {
+            $arg = 'php:^' . $phpVersion[1];
+        }
         if (is_git($arg)) {
             $p = git_package($arg, $tmp);
             $name = $p['name'];
             $con = $arg;
-        } elseif (str_contains($arg, '/')) {
+        } elseif (str_contains($arg, '/') && !platform($arg)) {
             $packageParts = explode(':', $arg, 2);
             $name = (string) ($packageParts[0] ?? '');
             $con = $packageParts[1] ?? null;
             $name = check_name($name);
             if ($con === null) { $guess[$name] = true; $con = '*'; }
+        } elseif (platform(strtolower(explode(':', $arg, 2)[0]))) {
+            $platformParts = explode(':', $arg, 2);
+            $name = strtolower((string) ($platformParts[0] ?? ''));
+            $con = (string) ($platformParts[1] ?? '*');
+            validate_platform_requirement($name, $con);
+            $m['require'][$name] = $con;
+            $unlock[$name] = true;
+            continue;
         } elseif (isset($name, $guess[$name])) { // "add vendor/pkg ^1.2" syntax
             $m['require'][$name] = $arg;
             unset($guess[$name]);
@@ -788,7 +897,7 @@ function cmd_list(): void {
 function cmd_help(): void {
     echo c('1;34', 'ARRANGER') . "  Fast PHP dependency manager for Composer projects\n\n" . c('1', 'COMMANDS') . "\n";
     foreach ([
-        ['add <pkg|git-url>...', 'Add dependencies (vendor/pkg:^1.0, github:owner/repo#tag)'],
+        ['add <pkg|platform|git-url>...', 'Add Composer packages or platform requirements'],
         ['remove <pkg>...', 'Remove dependencies and their orphans'],
         ['install', 'Install exactly what dependencies.lock says'],
         ['update [pkg...]', 'Update all, or only the given packages'],

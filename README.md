@@ -1,6 +1,6 @@
 # Arranger
 
-A small PHP dependency manager for projects that use Composer's `composer.json` format. Arranger aims to make common dependency installs quick and easy to profile, without requiring Composer itself at runtime.
+A Lightweight Explicit Dependency Manager for PHP for projects that use Composer's `composer.json` format. Arranger aims to make common dependency installs quick and easy to profile, without requiring Composer itself at runtime.
 
 Arranger can read root `require` and autoload metadata from `composer.json`, resolve packages from Packagist, download distribution archives, install direct Git dependencies, write its own lockfile, and generate `vendor/autoload.php`.
 
@@ -31,6 +31,10 @@ Or make the script executable and call it directly:
 
 When the project has no `dependencies.json`, Arranger imports the root `require` entries from `composer.json`. Once `dependencies.json` exists, it becomes Arranger's manifest. The generated autoloader is `vendor/autoload.php` by default.
 
+## Explicit dependencies
+
+Arranger does not scan application code to guess which packages are needed. You choose and declare your direct dependencies in `composer.json` or `dependencies.json`. Arranger then reads package metadata and resolves the transitive dependencies those packages declare, so the installed set remains complete and consistent.
+
 ## Commands
 
 ```text
@@ -47,6 +51,10 @@ Examples:
 
 ```sh
 php /path/to/arranger-php/arranger.php add psr/log:^3.0
+php /path/to/arranger-php/arranger.php add ext-ctype
+php /path/to/arranger-php/arranger.php add php:^8.5
+# Shorthand for the Composer constraint php:^8.5:
+php /path/to/arranger-php/arranger.php add php-8.5
 php /path/to/arranger-php/arranger.php add github:vendor/library#v1.2.0
 php /path/to/arranger-php/arranger.php update psr/log
 php /path/to/arranger-php/arranger.php autoload -o
@@ -65,6 +73,22 @@ ARRANGER_PROFILE=1 php /path/to/arranger-php/arranger.php update
 
 The runtime constants `ARRANGER_START` and `ARRANGER_END` contain `hrtime(true)` values in nanoseconds. `DEPENDENCIES_START` and `DEPENDENCIES_END` remain available as aliases for existing instrumentation.
 
+## Generated path helpers
+
+`ArrangerGenerator` builds `vendor/autoload.php`, and `CommonFunctionsGenerator` adds these helpers when the autoloader is loaded:
+
+```php
+base_path();
+vendor_path();
+storage_path();
+tmp_path();
+cache_path();
+logs_path();
+config_path();
+```
+
+Each helper accepts an optional child path, for example `storage_path('sessions')`. If the project root differs from the one recorded when the autoloader was generated, the loader rebases its paths in memory before registering. Package maps stay relative to `vendor/`, so this check does not scan files or recursively include the autoloader.
+
 ## Configuration
 
 On first run, Arranger creates `config/arranger.php` next to `arranger.php`. It contains non-secret defaults:
@@ -77,6 +101,13 @@ return [
     'vendor_dir' => 'vendor',
     'repository_url' => 'https://repo.packagist.org',
     'user_agent' => 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0',
+    'paths' => [
+        'storage' => 'storage',
+        'tmp' => 'storage/tmp',
+        'cache' => 'storage/cache',
+        'logs' => 'storage/logs',
+        'config' => 'config',
+    ],
 ];
 ```
 
@@ -101,6 +132,8 @@ Arranger currently supports a subset of Composer metadata:
 - Basic root scripts
 
 It does not currently provide Composer's full version solver, read `composer.lock`, honor all Composer manifest fields or custom `repositories`, or reproduce Composer's plugin and script event APIs. Composer-managed `vendor/` directories are refused by default; set `ARRANGER_VENDOR_DIR` to a separate location if you need to keep both tools in one project.
+
+Platform requirements such as `ext-ctype` and `php:^8.5` are stored in the manifest and checked against the running PHP environment; they are not downloaded as packages. Arranger checks PHP version constraints and whether requested extensions are loaded. `php-8.5` is a convenience alias for `php:^8.5`.
 
 ## Security
 
