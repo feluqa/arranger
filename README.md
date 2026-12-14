@@ -22,15 +22,21 @@ Unlike full-featured package managers with heavy dependency graphs, Arranger fav
 
 ## Quick Start
 
-Make the script executable and run it from your project root:
+Run the installer from your PHP project's root. It places `arranger.php` there; Composer itself is not required.
 
 ```bash
-chmod +x arranger.php
-php arranger.php --profile
-
+curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.sh | sh
+php arranger.php require vendor/package
 ```
 
-On first run, Arranger initializes its configuration file at `config/arranger.php` if missing and reads project paths from `dependencies.php.json` (falling back to `storage/`, `storage/tmp/`, `storage/cache/`, `storage/logs/`, and `config/`).
+On Windows PowerShell, use the PowerShell installer:
+
+```powershell
+irm https://raw.githubusercontent.com/feluqa/arranger/0.1.0/install.ps1 | iex
+php arranger.php require vendor/package
+```
+
+For Windows, run the first command in PowerShell. The POSIX installer also works from Git Bash or WSL. Replace `vendor/package` with the package you want to install. Run Arranger from the project root, just like Composer: it reads and writes the manifest and lockfile there, creates `config/arranger.php` as needed, and installs packages into the project's vendor directory. The generated `base_path()` comes from the current working directory, not the installer's location. To try the latest development version, use `main` in the installer URL instead of `0.1.0`.
 
 ## Configuration
 
@@ -62,7 +68,7 @@ Environment variables:
 
 ## Project Status
 
-This snippet represents the core resolver, version-constraint matcher, cache layer, and advisory gate of `arranger.php` (note that the pasted excerpt ends mid-`candidates()`). Subcommands, lockfile writers, and installer hooks are part of the surrounding repository.
+Arranger is an early project and supports a focused subset of Composer behavior. Composer remains the right choice for many projects; Arranger is an experiment for developers who want a lightweight, explicit workflow. Feedback and reports about missing compatibility features are welcome.
 
 ## Contributing & License
 

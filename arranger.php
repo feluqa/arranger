@@ -73,6 +73,9 @@ function arranger_version(): string {
             && hash_equals((string) ($installed['source_sha256'] ?? ''), $sourceHash)) {
             return $installed['version'];
         }
+        if (is_array($installed) && is_string($installed['version'] ?? null)) {
+            return $installed['version'] . '+modified';
+        }
     }
 
     if (has('git')) {
