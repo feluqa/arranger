@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 const BASE_PATH = __DIR__;
+const ARRANGER_VERSION = 'dev-main';
 define('ARRANGER_START', hrtime(true));
 define('DEPENDENCIES_START', ARRANGER_START);
 $GLOBALS['arranger_profile'] = in_array('--profile', $argv, true) || getenv('ARRANGER_PROFILE') === '1';
@@ -54,7 +55,7 @@ function supports_parallel_curl(): bool {
 }
 
 function fetch(string $url, ?string $to = null): ?string {
-    $ua = setting('user_agent', 'ARRANGER_USER_AGENT', 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0');
+    $ua = setting('user_agent', 'ARRANGER_USER_AGENT', 'Arranger/dev-main (+https://github.com/feluqa/arranger)');
     $token = getenv('GITHUB_TOKEN');
     $auth = $token && parse_url($url, PHP_URL_HOST) === 'api.github.com' ? "Authorization: Bearer $token" : null;
     if (has('curl')) {
@@ -97,14 +98,35 @@ function write_json(string $file, array $data): void {
     write_file($file, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n");
 }
 
+/**
+ * Returns the sole canonical name for Arranger's project manifest.
+ * Legacy manifest names are intentionally not read or written.
+ *
+ * @since dev-main
+ */
+function dependency_file(?string $directory = null): string {
+    return $directory === null ? 'dependencies.php.json' : rtrim($directory, '/') . '/dependencies.php.json';
+}
+
+/**
+ * Builds a default Composer constraint from the PHP runtime running Arranger.
+ *
+ * @link https://getcomposer.org/doc/04-schema.md#require
+ */
+function runtime_php_constraint(): string {
+    return '^' . PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION;
+}
+
 final class ConfigGenerator {
     public static function write(string $file): void {
         $defaults = [
             'repository_url' => 'https://repo.packagist.org',
-            'user_agent' => 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0',
+            'user_agent' => 'Arranger/dev-main (+https://github.com/feluqa/arranger)',
             'metadata_ttl' => 3600,
             'store_source_code' => false,
             'download_sub_dependencies' => false,
+            'security_check' => true,
+            'security_allow_unlisted' => false,
         ];
         $content = "<?php\ndeclare(strict_types=1);\n\n// Arranger settings. Environment variables override these values.\n// Keep GitHub credentials in GITHUB_TOKEN; never put secrets in this file.\nreturn " . var_export($defaults, true) . ";\n";
         write_file($file, $content);
@@ -118,6 +140,12 @@ final class ComposerConfig {
     }
 }
 
+/**
+ * Keeps project-scoped package metadata and optional source copies in userland.
+ *
+ * @since dev-main
+ * @link https://packagist.org/apidoc
+ */
 final class ArrangerCache {
     private static ?string $root = null;
     private static ?string $metadataFile = null;
@@ -226,7 +254,7 @@ function copy_tree(string $source, string $target): void {
 }
 
 function project_paths(): array {
-    $configured = read_json('dependencies.json')['paths'] ?? [];
+    $configured = read_json(dependency_file())['paths'] ?? [];
     if (!is_array($configured)) $configured = [];
     return array_replace([
         'storage' => 'storage',
@@ -428,6 +456,74 @@ function metadata(string $name, bool $includeDev = false): array {
     return $cache[$cacheKey] = $out;
 }
 
+/**
+ * Rejects selected package versions that match a Packagist security advisory.
+ *
+ * The advisory response is cached using the project's metadata TTL. A missing or
+ * malformed response fails closed so an unverified package is never installed.
+ *
+ * @since dev-main
+ * @link https://packagist.org/apidoc#list-security-advisories
+ */
+function audit_security(array $packages): void {
+    if ((settings()['security_check'] ?? true) !== true || !$packages) return;
+
+    $names = array_keys($packages);
+    sort($names);
+    $violations = [];
+    foreach (array_chunk($names, 50) as $chunk) {
+        $cacheKey = 'security-advisories:' . hash('sha256', implode("\0", $chunk));
+        $body = ArrangerCache::metadata($cacheKey);
+        if ($body === null) {
+            $query = implode('&', array_map(static fn(string $name): string => 'packages%5B%5D=' . rawurlencode($name), $chunk));
+            $url = 'https://packagist.org/api/security-advisories/?' . $query;
+            info('Checking Packagist security advisories for ' . count($chunk) . ' package(s)...');
+            $body = fetch($url);
+            if ($body === null) fail("security check failed: Packagist advisory feed is unavailable. Retry later or set security_check to false in config/arranger.php");
+            ArrangerCache::rememberMetadata($cacheKey, $body);
+        }
+
+        $decoded = json_decode($body, true);
+        if (!is_array($decoded) || !is_array($decoded['advisories'] ?? null)) {
+            fail('security check failed: Packagist returned invalid advisory data');
+        }
+        foreach ($chunk as $name) {
+            if (array_key_exists($name, $decoded['advisories'])) continue;
+            if ((settings()['security_allow_unlisted'] ?? false) === true) {
+                warn("Packagist has no security advisory data for $name; installation is allowed by security_allow_unlisted");
+                continue;
+            }
+            fail("security check failed: Packagist has no advisory data for $name. Review this package or set security_allow_unlisted to true in config/arranger.php");
+        }
+        foreach ($decoded['advisories'] as $name => $advisories) {
+            if (!isset($packages[$name]) || !is_array($advisories)) continue;
+            $version = (string) ($packages[$name]['version'] ?? '');
+            foreach ($advisories as $advisory) {
+                if (!is_array($advisory)) continue;
+                $constraints = $advisory['affectedVersions'] ?? [];
+                if (is_string($constraints)) $constraints = [$constraints];
+                if (!is_array($constraints)) continue;
+                foreach ($constraints as $constraint) {
+                    if (!is_string($constraint) || !satisfies($version, $constraint)) continue;
+                    $id = safe_terminal_text((string) ($advisory['advisoryId'] ?? $advisory['cve'] ?? $advisory['remoteId'] ?? 'security advisory'));
+                    $title = safe_terminal_text((string) ($advisory['title'] ?? 'Vulnerable package version'));
+                    $link = safe_terminal_text((string) ($advisory['link'] ?? 'https://packagist.org/security-advisories/'));
+                    $safeVersion = safe_terminal_text($version);
+                    $safeConstraint = safe_terminal_text($constraint);
+                    $violations[] = "$name $safeVersion matches $safeConstraint — $id: $title ($link)";
+                    break;
+                }
+            }
+        }
+    }
+    if ($violations) fail("security advisories block this operation:\n - " . implode("\n - ", $violations));
+}
+
+/** Removes control characters from remote text before printing it in a terminal. */
+function safe_terminal_text(string $text): string {
+    return trim((string) preg_replace('~[\x00-\x1F\x7F]~u', ' ', $text));
+}
+
 function git_url(string $spec): array {
     $specParts = explode('#', $spec, 2);
     $url = (string) ($specParts[0] ?? $spec);
@@ -458,7 +554,7 @@ function git_checkout(string $url, string $ref, string $dir): string {
 }
 
 function package_config(string $dir): array {
-    return is_file("$dir/composer.json") ? read_json("$dir/composer.json") : read_json("$dir/dependencies.json");
+    return is_file("$dir/composer.json") ? read_json("$dir/composer.json") : read_json(dependency_file($dir));
 }
 
 function git_package(string $spec, string $tmp, ?string $commit = null): array {
@@ -567,16 +663,29 @@ function solve(array $chosen, array $cons, array $x, int &$budget, string &$why)
 }
 
 /* ---------------------------------------------------------------- project */
+/**
+ * Loads the Arranger manifest or imports Composer root requirements on first use.
+ * Adds the current PHP minor constraint when the project has not declared one.
+ *
+ * @since dev-main
+ * @link https://getcomposer.org/doc/04-schema.md#require
+ */
 function manifest(): array {
-    if (is_file('dependencies.json')) return read_json('dependencies.json');
-    $m = [];
-    if (is_file('composer.json')) { // first run on a composer project: import its requirements
-        $composer = read_json('composer.json');
-        foreach ($composer['require'] ?? [] as $n => $con) $m['require'][$n] = $con;
-        foreach ($composer['require-dev'] ?? [] as $n => $con) $m['require-dev'][$n] = $con;
-        if ($m) info('Imported requirements from composer.json');
+    if (is_file(dependency_file())) {
+        $manifest = read_json(dependency_file());
+    } else {
+        $m = [];
+        if (is_file('composer.json')) { // first run on a composer project: import its requirements
+            $composer = read_json('composer.json');
+            foreach ($composer['require'] ?? [] as $n => $con) $m['require'][$n] = $con;
+            foreach ($composer['require-dev'] ?? [] as $n => $con) $m['require-dev'][$n] = $con;
+            if ($m) info('Imported requirements from composer.json');
+        }
+        $manifest = $m;
     }
-    return $m;
+    $manifest['require'] ??= [];
+    $manifest['require']['php'] ??= runtime_php_constraint();
+    return $manifest;
 }
 
 function content_hash(array $m, bool $dev = false): string {
@@ -632,7 +741,7 @@ function sync(array $packages, string $tmp): void {
     }
     if ($downloads && supports_parallel_curl()) {
         info('Downloading ' . count($downloads) . ' packages (up to 8 in parallel)...');
-        $ua = setting('user_agent', 'ARRANGER_USER_AGENT', 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0');
+        $ua = setting('user_agent', 'ARRANGER_USER_AGENT', 'Arranger/dev-main (+https://github.com/feluqa/arranger)');
         $cmd = ['curl', '--parallel', '--parallel-immediate', '--parallel-max', '8', '-fsSL', '--connect-timeout', '4', '--max-time', '30', '--retry', '0', '-A', $ua];
         foreach ($downloads as $job) array_push($cmd, '--output', $job['zip'], '--url', $job['package']['url']);
         [$code] = sh($cmd, null, false);
@@ -838,7 +947,7 @@ final class ArrangerGenerator {
     $units = [];
     foreach (ordered($packages) as $n) $units[] = ["$vendor/$n", $packages[$n]['autoload'] ?? [], true];
     $root = realpath(getcwd()) ?: getcwd();
-    $own = array_merge_recursive(read_json('composer.json')['autoload'] ?? [], read_json('dependencies.json')['autoload'] ?? []);
+    $own = array_merge_recursive(read_json('composer.json')['autoload'] ?? [], read_json(dependency_file())['autoload'] ?? []);
     $units[] = [$root, $own, $optimizeProject];
 
     $psr = ['psr-4' => [], 'psr-0' => []];
@@ -941,7 +1050,7 @@ function dump_autoload(bool $optimizeProject = false): void {
 }
 
 /* ---------------------------------------------------------------- scripts */
-function scripts(): array { return array_replace(read_json('composer.json')['scripts'] ?? [], read_json('dependencies.json')['scripts'] ?? []); }
+function scripts(): array { return array_replace(read_json('composer.json')['scripts'] ?? [], read_json(dependency_file())['scripts'] ?? []); }
 
 function run_script(string $name, array $args, array $all, int $depth = 0): void {
     if ($depth > 10) fail("script recursion: $name");
@@ -966,18 +1075,19 @@ function run_script(string $name, array $args, array $all, int $depth = 0): void
     }
 }
 
-/* Hooks only come from dependencies.json: composer.json hooks usually expect Composer. */
+/* Hooks only come from dependencies.php.json: Composer hooks usually expect Composer. */
 function hook(string $name): void {
-    $s = read_json('dependencies.json')['scripts'] ?? [];
+    $s = read_json(dependency_file())['scripts'] ?? [];
     if (isset($s[$name])) run_script($name, [], $s);
 }
 
 function dump_with_hook(bool $o = false): void { dump_autoload($o); hook('post-autoload-dump'); }
 
 /* ---------------------------------------------------------------- commands */
-function apply(array $m, array $packages, string $tmp, bool $save, string $event, bool $dev = false): void {
+function apply(array $m, array $packages, string $tmp, bool $save, string $event, bool $dev = false, bool $checkSecurity = true): void {
+    if ($checkSecurity) audit_security($packages);
     sync($packages, $tmp);
-    if ($save) write_json('dependencies.json', $m);
+    if ($save) write_json(dependency_file(), $m);
     write_lock($m, $packages, $dev);
     dump_with_hook();
     hook($event);
@@ -991,10 +1101,10 @@ function cmd_install(array $args, string $tmp, bool $dev): void {
     if (($lock['content-hash'] ?? '') === content_hash($m, $dev)) {
         $packages = $lock['packages'];
     } else {
-        if ($lock) warn('dependencies.json changed: updating the lock');
+        if ($lock) warn('dependencies.php.json changed: updating the lock');
         $packages = resolve($m, $tmp, [], false, $dev);
     }
-    apply($m, $packages, $tmp, !is_file('dependencies.json'), 'post-install-cmd', $dev);
+    apply($m, $packages, $tmp, true, 'post-install-cmd', $dev);
 }
 
 function cmd_require(array $args, string $tmp, bool $dev): void {
@@ -1062,7 +1172,7 @@ function cmd_add(array $args): void {
         if (!in_array($relative, $files, true)) $files[] = $relative;
     }
     $m['autoload']['files'] = array_values($files);
-    write_json('dependencies.json', $m);
+    write_json(dependency_file(), $m);
     write_lock($m, locked_packages(), (read_json('dependencies.lock')['dev'] ?? false) === true);
     dump_with_hook();
 }
@@ -1075,7 +1185,7 @@ function cmd_update(array $args, string $tmp, bool $dev): void {
         if (!isset($m['require'][$a]) && !($dev && isset($m['require-dev'][$a])) && !isset(locked_packages()[$a])) fail("unknown package: $a", 2);
         $unlock[$a] = true;
     }
-    apply($m, resolve($m, $tmp, $unlock, !$args, $dev), $tmp, !is_file('dependencies.json'), 'post-update-cmd', $dev);
+    apply($m, resolve($m, $tmp, $unlock, !$args, $dev), $tmp, true, 'post-update-cmd', $dev);
 }
 
 function cmd_remove(array $args, string $tmp, bool $dev): void {
@@ -1093,6 +1203,7 @@ function cmd_remove(array $args, string $tmp, bool $dev): void {
         unset($m['require-dev'][$a]);
     }
     if ($removeFiles) $m['autoload']['files'] = array_values(array_diff($files, $removeFiles));
+    $m['require']['php'] ??= runtime_php_constraint();
     // No network needed: keep only what is still reachable from the remaining requirements.
     $lock = locked_packages();
     $alias = [];
@@ -1107,17 +1218,141 @@ function cmd_remove(array $args, string $tmp, bool $dev): void {
         if ((settings()['download_sub_dependencies'] ?? false) === true) array_push($queue, ...keys_of($lock[$n]['require'] ?? []));
     }
     foreach ($args as $a) if (isset($keep[$a])) info("$a stays installed: another package needs it");
-    apply($m, $keep, $tmp, true, 'post-update-cmd', $dev);
+    apply($m, $keep, $tmp, true, 'post-update-cmd', $dev, false);
 }
 
 function cmd_list(): void {
-    $m = read_json('dependencies.json');
+    $m = read_json(dependency_file());
     $packages = locked_packages();
     if (!$packages) { echo "No packages locked yet.\n"; return; }
     foreach ($packages as $name => $p) {
         printf("  %s %-14s %s\n", c('36', str_pad($name, 34)), $p['version'],
             c('2', (isset($m['require'][$name]) ? 'direct' : (isset($m['require-dev'][$name]) ? 'dev' : 'transitive')) . (isset($p['spec']) ? ' · git ' . substr($p['reference'], 0, 8) : '')));
     }
+}
+
+/**
+ * Prints installed and project PHP versions without initializing project files.
+ *
+ * @since dev-main
+ * @link https://github.com/feluqa/arranger
+ */
+function cmd_version(): void {
+    $projectRoot = realpath(getcwd()) ?: getcwd();
+    $manifestFile = dependency_file();
+    $manifestSource = 'inferred from runtime';
+    if (is_file($manifestFile)) {
+        $manifest = read_json($manifestFile);
+        $manifestSource = basename($manifestFile);
+    } elseif (is_file('composer.json')) {
+        $manifest = read_json('composer.json');
+        $manifestSource = 'composer.json';
+    } else {
+        $manifest = [];
+    }
+    $phpRequirement = $manifest['require']['php'] ?? null;
+    if (!is_string($phpRequirement) || $phpRequirement === '') {
+        $phpRequirement = runtime_php_constraint();
+        $manifestSource = 'inferred from runtime';
+    }
+    $threadMode = defined('PHP_ZTS') && PHP_ZTS ? 'ZTS' : 'NTS';
+
+    echo 'Arranger ' . ARRANGER_VERSION . "\n";
+    echo 'PHP runtime: ' . PHP_VERSION . ' (' . PHP_SAPI . ', ' . $threadMode . ")\n";
+    echo 'Project PHP requirement: ' . $phpRequirement . ' (' . $manifestSource . ")\n";
+    echo 'Project root: ' . $projectRoot . "\n";
+    echo "Repository: https://github.com/feluqa/arranger\n";
+}
+
+/**
+ * Audits the current Arranger lockfile against Packagist's advisory feed.
+ *
+ * @since dev-main
+ * @link https://packagist.org/apidoc#list-security-advisories
+ */
+function cmd_audit(): void {
+    $packages = locked_packages();
+    if (!$packages) {
+        echo "No locked packages to audit.\n";
+        return;
+    }
+    if ((settings()['security_check'] ?? true) !== true) {
+        warn('security advisory checks are disabled in config/arranger.php');
+        return;
+    }
+    audit_security($packages);
+    ok('No known advisories affect the locked package versions');
+}
+
+/**
+ * Updates this script to the newest semantic version tag published by Feluqa.
+ *
+ * The downloaded PHP file is syntax-checked before an atomic replacement.
+ *
+ * @since dev-main
+ * @link https://github.com/feluqa/arranger/tags
+ */
+function cmd_self_update(): void {
+    $target = __FILE__;
+    $temporary = dirname($target) . '/.arranger-update-' . getmypid() . '.php';
+    $tagsUrl = 'https://api.github.com/repos/feluqa/arranger/tags?per_page=100';
+    info('Checking the latest Arranger tag on GitHub...');
+    $tagsJson = fetch($tagsUrl);
+    $tags = is_string($tagsJson) ? json_decode($tagsJson, true) : null;
+    if (!is_array($tags) || !$tags) fail('no version tags are available from feluqa/arranger');
+    $tagNames = [];
+    foreach ($tags as $tag) if (is_array($tag) && is_string($tag['name'] ?? null)) $tagNames[] = $tag['name'];
+    if (!$tagNames) fail('GitHub returned no usable Arranger version tags');
+    usort($tagNames, static fn(string $a, string $b): int => version_compare(ltrim($b, 'vV'), ltrim($a, 'vV')));
+    $latest = $tagNames[0];
+    $currentVersion = ltrim(ARRANGER_VERSION, 'vV');
+    $latestVersion = ltrim($latest, 'vV');
+    if (ARRANGER_VERSION === $latest || (ARRANGER_VERSION !== 'dev-main' && version_compare($currentVersion, $latestVersion, '=='))) {
+        ok("Arranger " . ARRANGER_VERSION . ' is already up to date');
+        return;
+    }
+    if (ARRANGER_VERSION !== 'dev-main' && version_compare($currentVersion, $latestVersion, '>')) {
+        ok("Arranger " . ARRANGER_VERSION . ' is newer than the latest tag ' . $latest);
+        return;
+    }
+    $url = 'https://raw.githubusercontent.com/feluqa/arranger/' . rawurlencode($latest) . '/arranger.php';
+    info("Downloading Arranger $latest...");
+    if (fetch($url, $temporary) === null || !is_file($temporary) || filesize($temporary) === 0) {
+        @unlink($temporary);
+        fail('could not download the Arranger update');
+    }
+    $source = file_get_contents($temporary);
+    if (!is_string($source) || !str_starts_with($source, "#!/usr/bin/env php\n") || !str_contains($source, 'const BASE_PATH = __DIR__;')) {
+        @unlink($temporary);
+        fail('downloaded file is not a valid Arranger source');
+    }
+    $source = preg_replace("~const ARRANGER_VERSION = '[^']*';~", 'const ARRANGER_VERSION = ' . var_export($latest, true) . ';', $source, 1, $versionReplaced);
+    if (!is_string($source) || $versionReplaced !== 1) {
+        @unlink($temporary);
+        fail('downloaded Arranger source does not declare its version');
+    }
+    if (file_put_contents($temporary, $source) === false) {
+        @unlink($temporary);
+        fail('could not prepare the tagged Arranger source');
+    }
+    [$code] = sh([PHP_BINARY, '-l', $temporary], null, true);
+    if ($code !== 0) {
+        @unlink($temporary);
+        fail('downloaded Arranger source failed PHP syntax validation');
+    }
+    $current = file_get_contents($target);
+    if (is_string($current) && hash_equals(hash('sha256', $current), hash('sha256', $source))) {
+        @unlink($temporary);
+        ok('Arranger is already up to date');
+        return;
+    }
+    $permissions = fileperms($target);
+    if (is_int($permissions)) @chmod($temporary, $permissions & 0777);
+    if (!rename($temporary, $target)) {
+        @unlink($temporary);
+        fail("could not replace Arranger at $target");
+    }
+    ok("Arranger updated to $latest. Run the command again to use the new version.");
 }
 
 function cmd_help(): void {
@@ -1128,6 +1363,9 @@ function cmd_help(): void {
         ['remove [--dev] <pkg>...', 'Remove dependencies and their orphans'],
         ['install [--dev]', 'Install locked packages (development packages are opt-in)'],
         ['update [--dev] [pkg...]', 'Update all, or only the given packages'],
+        ['audit', 'Check locked package versions for known security advisories'],
+        ['self update', 'Update Arranger from its GitHub repository'],
+        ['version', 'Show the Arranger version'],
         ['autoload [-o]', 'Rebuild autoload.php (-o: classmap the project too)'],
         ['run [script] [args]', 'Run a script ("run" alone lists them)'],
         ['list', 'List locked packages'],
@@ -1142,6 +1380,11 @@ function cmd_help(): void {
 /* ---------------------------------------------------------------- main */
 $args = array_values(array_filter(array_slice($argv, 1), static fn(string $arg): bool => $arg !== '--profile'));
 $cmd = array_shift($args) ?? 'help';
+if (in_array($cmd, ['version', '--version', '-V'], true)) {
+    if ($args) fail('usage: arranger.php --version', 2);
+    cmd_version();
+    exit;
+}
 $packageCommands = ['require', 'install', 'update', 'remove'];
 $dev = in_array('--dev', $args, true) && in_array($cmd, $packageCommands, true);
 if (in_array($cmd, $packageCommands, true)) $args = array_values(array_filter($args, static fn(string $arg): bool => $arg !== '--dev'));
@@ -1168,6 +1411,11 @@ switch ($cmd) {
     case 'remove':   cmd_remove($args, $tmp, $dev); break;
     case 'autoload': dump_with_hook(in_array('-o', $args, true)); break;
     case 'list':     cmd_list(); break;
+    case 'audit':    cmd_audit(); break;
+    case 'self':
+        if (($args[0] ?? '') !== 'update' || count($args) !== 1) fail('usage: self update', 2);
+        cmd_self_update();
+        break;
     case 'run':
         $all = scripts();
         if (!$args) { foreach ($all as $n => $s) echo '  ' . c('36', str_pad($n, 24)) . implode(' && ', (array) $s) . "\n"; break; }
@@ -1178,7 +1426,7 @@ switch ($cmd) {
     default:
         $all = scripts(); // shortcut: "arranger.php test" == "run test"
         if (!isset($all[$cmd])) {
-            $known = ['add', 'require', 'remove', 'install', 'update', 'autoload', 'run', 'list', 'help'];
+            $known = ['add', 'require', 'remove', 'install', 'update', 'audit', 'self', 'version', 'autoload', 'run', 'list', 'help'];
             $closest = null;
             $distance = 3;
             foreach ($known as $candidate) {
