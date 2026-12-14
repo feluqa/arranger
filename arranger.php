@@ -141,8 +141,8 @@ function settings(): array {
 function setting(string $name, string $environment, string $default): string {
     $value = getenv($environment);
     if ($value !== false) return $value;
-    $configured = settings()[$name] ?? null;
-    if ($name === 'vendor_dir' && $configured === null) $configured = ComposerConfig::get('vendor-dir', $default);
+    $configured = $name === 'vendor_dir' ? ComposerConfig::get('vendor-dir') : null;
+    if ($configured === null) $configured = settings()[$name] ?? null;
     if ($configured === null) $configured = $default;
     return is_string($configured) ? $configured : $default;
 }

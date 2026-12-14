@@ -29,7 +29,7 @@ Or make the script executable and call it directly:
 /path/to/arranger-php/arranger.php install
 ```
 
-When the project has no `dependencies.json`, Arranger imports the root `require` entries from `composer.json`. Once `dependencies.json` exists, it becomes Arranger's manifest. The generated autoloader is `vendor/autoload.php` by default.
+When the project has no `dependencies.json`, Arranger imports the root `require` entries from `composer.json`. Once `dependencies.json` exists, it becomes Arranger's manifest. Arranger uses `config.vendor-dir` from `composer.json` when present, with `ARRANGER_VENDOR_DIR` as an environment override.
 
 ## Explicit dependencies
 
@@ -93,25 +93,19 @@ Each helper accepts an optional child path, for example `storage_path('sessions'
 
 ## Configuration
 
-On first run, Arranger creates `config/arranger.php` next to `arranger.php`. It contains non-secret defaults:
+On first run, Arranger creates `config/arranger.php` next to `arranger.php`. It contains manager settings only; the project’s `config/` directory is unrelated to this file:
 
 ```php
 <?php
 declare(strict_types=1);
 
 return [
-    'vendor_dir' => 'vendor',
     'repository_url' => 'https://repo.packagist.org',
     'user_agent' => 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0',
-    'paths' => [
-        'storage' => 'storage',
-        'tmp' => 'storage/tmp',
-        'cache' => 'storage/cache',
-        'logs' => 'storage/logs',
-        'config' => 'config',
-    ],
 ];
 ```
+
+Composer’s `config.vendor-dir` sets the vendor directory. Arranger-specific application paths belong in the project’s `dependencies.json`, under `paths`; omitted entries use `storage`, `storage/tmp`, `storage/cache`, `storage/logs`, and `config` defaults. For example: `{"paths":{"storage":"var","tmp":"var/tmp"}}`.
 
 Environment variables override the corresponding config values:
 
@@ -139,5 +133,5 @@ Platform requirements such as `ext-ctype` and `php:^8.5` are stored in the manif
 
 ## Security
 
-Only install packages you trust. Arranger downloads and extracts third-party archives, loads files listed in autoload metadata when the generated autoloader is required, and can execute project scripts through `run`. Git dependencies invoke the local `git` executable. Keep `GITHUB_TOKEN` in the environment, and point `vendor_dir` at a dedicated vendor directory.
+Only install packages you trust. Arranger downloads and extracts third-party archives, loads files listed in autoload metadata when the generated autoloader is required, and can execute project scripts through `run`. Git dependencies invoke the local `git` executable. Keep `GITHUB_TOKEN` in the environment; configure `config.vendor-dir` or `ARRANGER_VENDOR_DIR` if you need a dedicated vendor directory.
 # arranger
