@@ -44,16 +44,25 @@ function has(string $bin): bool {
     return false;
 }
 
+function supports_parallel_curl(): bool {
+    static $supported = null;
+    if ($supported !== null) return $supported;
+    if (!has('curl')) return $supported = false;
+    [, $version] = sh(['curl', '--version'], null, true);
+    preg_match('~curl (\d+\.\d+\.\d+)~', $version, $match);
+    return $supported = isset($match[1]) && version_compare($match[1], '7.66.0', '>=');
+}
+
 function fetch(string $url, ?string $to = null): ?string {
     $ua = setting('user_agent', 'ARRANGER_USER_AGENT', 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0');
     $token = getenv('GITHUB_TOKEN');
     $auth = $token && parse_url($url, PHP_URL_HOST) === 'api.github.com' ? "Authorization: Bearer $token" : null;
     if (has('curl')) {
-        $cmd = ['curl', '-fsSL', '--retry', '2', '-A', $ua];
+        $cmd = ['curl', '-fsSL', '--connect-timeout', '4', '--max-time', '12', '--retry', '0', '-A', $ua];
         if ($auth) array_push($cmd, '-H', $auth);
         if ($to) array_push($cmd, '-o', $to);
     } elseif (has('wget')) {
-        $cmd = ['wget', '-q', '-U', $ua, '-O', $to ?? '-'];
+        $cmd = ['wget', '-q', '--timeout=12', '--tries=1', '-U', $ua, '-O', $to ?? '-'];
         if ($auth) $cmd[] = "--header=$auth";
     } else {
         fail('neither curl nor wget is available');
@@ -281,12 +290,15 @@ function validate_platform_requirement(string $name, string $constraint): void {
 }
 
 /* ---------------------------------------------------------------- sources */
-function metadata(string $name): array {
+function metadata(string $name, bool $includeDev = false): array {
     static $cache = [];
-    if (isset($cache[$name])) return $cache[$name];
+    $cacheKey = $name . ($includeDev ? '|dev' : '|stable');
+    if (isset($cache[$cacheKey])) return $cache[$cacheKey];
     $repo = rtrim(setting('repository_url', 'ARRANGER_REPO_URL', 'https://repo.packagist.org'), '/');
     $out = [];
-    foreach (['', '~dev'] as $suffix) {
+    $suffixes = $includeDev ? ['', '~dev'] : [''];
+    info("Querying Packagist metadata for $name (" . ($includeDev ? 'stable and dev' : 'stable') . ')...');
+    foreach ($suffixes as $suffix) {
         $raw = fetch("$repo/p2/$name$suffix.json");
         if ($raw === null) continue;
         $current = [];
@@ -298,7 +310,7 @@ function metadata(string $name): array {
             $out[] = $current;
         }
     }
-    return $cache[$name] = $out;
+    return $cache[$cacheKey] = $out;
 }
 
 function git_url(string $spec): array {
@@ -388,7 +400,7 @@ function candidates(string $name, array $constraints, array $x): array {
         return true;
     };
     $list = [];
-    foreach (metadata($name) as $m) {
+    foreach (metadata($name, $min < RANK['stable']) as $m) {
         $v = str_starts_with($m['version'], 'dev-') ? $m['version'] : norm($m['version_normalized'] ?? $m['version']);
         if (RANK[stability($v)] < $min || !$fits($v)) continue;
         $php = $m['require']['php'] ?? null;
@@ -468,6 +480,7 @@ function vendor(): string {
 function sync(array $packages, string $tmp): void {
     $vendor = vendor();
     $staged = [];
+    $downloads = [];
     foreach ($packages as $name => $p) {
         check_name($name);
         if (@file_get_contents("$vendor/$name/.arranger-ref") === $p['reference']) continue;
@@ -475,18 +488,42 @@ function sync(array $packages, string $tmp): void {
         if ($p['type'] === 'git') {
             if (isset($p['dir']) && is_dir($p['dir'])) $dir = $p['dir'];
             else git_checkout($p['url'], $p['reference'], $dir);
+            file_put_contents("$dir/.arranger-ref", $p['reference']);
+            $staged[$name] = $dir;
         } else {
-            info("Downloading $name {$p['version']}");
             $zip = "$dir.zip";
-            if (fetch($p['url'], $zip) === null) fail("download failed: {$p['url']} (GitHub rate limit? set GITHUB_TOKEN)");
-            if (!empty($p['shasum']) && sha1_file($zip) !== $p['shasum']) fail("checksum mismatch for $name");
-            [$code] = sh(['unzip', '-q', $zip, '-d', $dir]);
-            if ($code !== 0) fail("cannot extract $name");
-            $entries = scandir($dir);
-            if ($entries === false) fail("cannot read extracted archive: $dir");
-            $top = array_values(array_diff($entries, ['.', '..']));
-            if (count($top) === 1 && is_dir("$dir/{$top[0]}")) $dir = "$dir/{$top[0]}";
+            $downloads[$name] = ['package' => $p, 'dir' => $dir, 'zip' => $zip];
         }
+    }
+    if ($downloads && supports_parallel_curl()) {
+        info('Downloading ' . count($downloads) . ' packages (up to 8 in parallel)...');
+        $ua = setting('user_agent', 'ARRANGER_USER_AGENT', 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0');
+        $cmd = ['curl', '--parallel', '--parallel-immediate', '--parallel-max', '8', '-fsSL', '--connect-timeout', '4', '--max-time', '30', '--retry', '0', '-A', $ua];
+        foreach ($downloads as $job) array_push($cmd, '--output', $job['zip'], '--url', $job['package']['url']);
+        [$code] = sh($cmd, null, false);
+        if ($code !== 0) fail('one or more package downloads failed; check the network and GitHub rate limits');
+        foreach ($downloads as $name => $job) {
+            if (!is_file($job['zip']) || filesize($job['zip']) === 0) {
+                fail("download failed for $name: empty archive");
+            }
+        }
+    } else {
+        foreach ($downloads as $name => $job) {
+            info("Downloading $name {$job['package']['version']}");
+            if (fetch($job['package']['url'], $job['zip']) === null) fail("download failed: {$job['package']['url']} (GitHub rate limit? set GITHUB_TOKEN)");
+        }
+    }
+    foreach ($downloads as $name => $job) {
+        $p = $job['package'];
+        $dir = $job['dir'];
+        $zip = $job['zip'];
+        if (!empty($p['shasum']) && sha1_file($zip) !== $p['shasum']) fail("checksum mismatch for $name");
+        [$code] = sh(['unzip', '-q', $zip, '-d', $dir]);
+        if ($code !== 0) fail("cannot extract $name");
+        $entries = scandir($dir);
+        if ($entries === false) fail("cannot read extracted archive: $dir");
+        $top = array_values(array_diff($entries, ['.', '..']));
+        if (count($top) === 1 && is_dir("$dir/{$top[0]}")) $dir = "$dir/{$top[0]}";
         file_put_contents("$dir/.arranger-ref", $p['reference']);
         $staged[$name] = $dir;
     }
