@@ -254,7 +254,7 @@ final class ArrangerCache {
         if (self::$metadataFile !== null) return self::$metadataFile;
         $root = self::userRoot();
         if ($root !== null) return self::$metadataFile = "$root/metadata.json";
-        return self::$metadataFile = getcwd() . '/arrange.metadatas';
+        return self::$metadataFile = getcwd() . '/arranger.metadatas';
     }
 
     private static function userRoot(): ?string {
@@ -492,8 +492,8 @@ function metadata(string $name, bool $includeDev = false): array {
 /**
  * Rejects selected package versions that match a Packagist security advisory.
  *
- * The advisory response is cached using the project's metadata TTL. A missing or
- * malformed response fails closed so an unverified package is never installed.
+ * The advisory response is cached using the project's metadata TTL. Unlisted
+ * packages require an interactive trust decision or explicit configuration.
  *
  * @since 0.1.0
  * @link https://packagist.org/apidoc#list-security-advisories
@@ -504,6 +504,7 @@ function audit_security(array $packages): void {
     $names = array_keys($packages);
     sort($names);
     $violations = [];
+    $unlistedCount = 0;
     foreach (array_chunk($names, 50) as $chunk) {
         $cacheKey = 'security-advisories:' . hash('sha256', implode("\0", $chunk));
         $body = ArrangerCache::metadata($cacheKey);
@@ -522,14 +523,12 @@ function audit_security(array $packages): void {
         if (!is_array($decoded) || !is_array($decoded['advisories'] ?? null)) {
             fail('security check failed: Packagist returned invalid advisory data');
         }
+        $unlisted = [];
         foreach ($chunk as $name) {
-            if (array_key_exists($name, $decoded['advisories'])) continue;
-            if ((settings()['security_allow_unlisted'] ?? false) === true) {
-                warn("Packagist has no security advisory data for $name; installation is allowed by security_allow_unlisted");
-                continue;
-            }
-            fail("security check failed: Packagist has no advisory data for $name. Review this package or set security_allow_unlisted to true in config/arranger.php");
+            if (!array_key_exists($name, $decoded['advisories'])) $unlisted[] = $name;
         }
+        $unlistedCount += count($unlisted);
+        confirm_unlisted_packages($unlisted, $packages);
         foreach ($decoded['advisories'] as $name => $advisories) {
             if (!isset($packages[$name]) || !is_array($advisories)) continue;
             $version = (string) ($packages[$name]['version'] ?? '');
@@ -555,7 +554,50 @@ function audit_security(array $packages): void {
         }
     }
     if ($violations) fail("security advisories block this operation:\n - " . implode("\n - ", $violations));
-    ok('Security advisories: no known affected versions');
+    $result = $unlistedCount > 0
+        ? 'No listed vulnerabilities found; unlisted package sources were explicitly trusted'
+        : 'Security check passed: no known affected versions';
+    ok($result);
+}
+
+/**
+ * Asks before proceeding when Packagist has no advisory data for a package.
+ *
+ * @since 0.1.0
+ * @link https://packagist.org/apidoc#list-security-advisories
+ */
+function confirm_unlisted_packages(array $names, array $packages): void {
+    if (!$names) return;
+
+    if ((settings()['security_allow_unlisted'] ?? false) === true) {
+        foreach ($names as $name) {
+            warn("Packagist has no advisory data for $name; allowed by security_allow_unlisted");
+        }
+        return;
+    }
+
+    if (!stream_isatty(STDIN) || !stream_isatty(STDOUT)) {
+        fail('Packagist has no advisory data for ' . implode(', ', $names) . '. Review the source in an interactive terminal, or set security_allow_unlisted to true in config/arranger.php');
+    }
+
+    warn('Packagist has no advisory records for these packages; Arranger cannot confirm they are safe:');
+    foreach ($names as $name) {
+        $package = $packages[$name] ?? [];
+        $source = $package['spec'] ?? $package['url'] ?? 'source URL unavailable';
+        $reference = $package['reference'] ?? $package['version'] ?? 'unknown';
+        fwrite(STDERR, '  - ' . safe_terminal_text($name) . "\n");
+        fwrite(STDERR, '    Source: ' . safe_terminal_text((string) $source) . "\n");
+        fwrite(STDERR, '    Revision: ' . safe_terminal_text((string) $reference) . "\n");
+    }
+    fwrite(STDERR, "Risks:\n");
+    fwrite(STDERR, "  - The package may have vulnerabilities that are not listed by Packagist.\n");
+    fwrite(STDERR, "  - Its source may be malicious or compromised; autoloaded PHP files can execute in your application.\n");
+    fwrite(STDERR, "Review the source and revision before trusting it. Continue? [y/N] ");
+
+    $answer = fgets(STDIN);
+    if (!is_string($answer) || !in_array(strtolower(trim($answer)), ['y', 'yes'], true)) {
+        fail('installation cancelled because the unlisted package source was not trusted');
+    }
 }
 
 /** Removes control characters from remote text before printing it in a terminal. */
@@ -1296,11 +1338,16 @@ function cmd_version(): void {
     }
     $threadMode = defined('PHP_ZTS') && PHP_ZTS ? 'ZTS' : 'NTS';
 
-    echo 'Arranger ' . arranger_version() . "\n";
-    echo 'PHP runtime: ' . PHP_VERSION . ' (' . PHP_SAPI . ', ' . $threadMode . ")\n";
-    echo 'Project PHP requirement: ' . $phpRequirement . ' (' . $manifestSource . ")\n";
-    echo 'Project root: ' . $projectRoot . "\n";
-    echo "Repository: https://github.com/feluqa/arranger\n";
+    $details = [
+        'Arranger' => arranger_version(),
+        'PHP runtime' => PHP_VERSION . ' (' . PHP_SAPI . ', ' . $threadMode . ')',
+        'Project PHP requirement' => $phpRequirement . ' (' . $manifestSource . ')',
+        'Project root' => $projectRoot,
+        'Repository' => 'https://github.com/feluqa/arranger',
+    ];
+    foreach ($details as $label => $value) {
+        printf("%-26s %s\n", $label, $value);
+    }
 }
 
 /**

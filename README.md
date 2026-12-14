@@ -122,7 +122,7 @@ return [
 
 Packagist metadata and security advisory responses are cached for one hour under `~/.feluqa/php-arranger/<project-hash>/`. If the user cache cannot be written, Arranger stores metadata in `arrange.metadatas` at the project root. Set `store_source_code` to `true` to also keep package source copies in that user cache. `require`, `install`, `update`, and `remove` print the temporary working directory they use; Arranger removes it when the command exits.
 
-Before installing or updating packages, Arranger checks the selected versions against Packagist's aggregated security advisory feed and blocks affected versions. Run `arranger.php audit` to check the current lockfile. The check fails closed if Packagist cannot be reached or has no data for a package, unless `security_allow_unlisted` is enabled. Set `security_check` to `false` only to disable all advisory checks.
+Before installing or updating packages, Arranger checks the selected versions against Packagist's aggregated security advisory feed and blocks affected versions. Run `arranger.php audit` to check the current lockfile. If Packagist has no data for a package, an interactive run shows its source, revision, and risks, then asks whether you trust it. Non-interactive runs stop unless `security_allow_unlisted` is enabled. Set `security_check` to `false` only to disable all advisory checks.
 
 Composer’s `config.vendor-dir` sets the vendor directory. Arranger-specific application paths belong in `dependencies.php.json`, under `paths`; omitted entries use `storage`, `storage/tmp`, `storage/cache`, `storage/logs`, and `config` defaults. For example: `{"paths":{"storage":"var","tmp":"var/tmp"}}`.
 
