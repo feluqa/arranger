@@ -1,0 +1,12 @@
+{
+  "name": "feluqa/arranger-tag",
+  "description": "Prepare and publish Arranger release tags",
+  "type": "arranger-extension",
+  "extra": {
+    "arranger": {
+      "extension": {
+        "entry": "extension.php"
+      }
+    }
+  }
+}
