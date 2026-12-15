@@ -21,6 +21,7 @@ destination=./arranger
 temporary=./.arranger.tmp.$$
 metadata=./arranger.version.json
 metadata_temporary=./.arranger.version.json.tmp.$$
+schema_temporary=./.arranger.schemas.tmp.$$
 case "$version" in
     main) source_ref=refs/heads/main ;;
     *) source_ref="refs/tags/$version" ;;
@@ -28,6 +29,7 @@ esac
 url="https://raw.githubusercontent.com/feluqa/arranger/$source_ref/arranger"
 cleanup() {
     rm -f "$temporary" "$metadata_temporary"
+    rm -rf "$schema_temporary"
 }
 trap cleanup 0
 trap 'exit 1' HUP INT TERM
@@ -52,10 +54,35 @@ if ! php -l "$temporary"; then
     exit 1
 fi
 
+vendor_dir=${ARRANGER_VENDOR_DIR:-$(php -r '$m = is_file("composer.json") ? json_decode(file_get_contents("composer.json"), true) : []; echo is_string($m["config"]["vendor-dir"] ?? null) ? $m["config"]["vendor-dir"] : "vendor";')}
+case "$vendor_dir" in ''|.|/)
+    printf '%s\n' 'Error: refusing to install schemas into an invalid vendor directory.' >&2
+    exit 2
+    ;;
+esac
+schema_destination="$vendor_dir/.arranger/schemas"
+mkdir -p "$schema_temporary"
+for schema in composer-lock-schema composer-repository-schema composer-schema; do
+    schema_url="https://raw.githubusercontent.com/feluqa/arranger/$source_ref/schemas/$schema.json"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 10 --max-time 60 "$schema_url" -o "$schema_temporary/$schema.json"
+    else
+        wget -q --timeout=60 --tries=2 -O "$schema_temporary/$schema.json" "$schema_url"
+    fi
+    if ! php -r '$d = json_decode(file_get_contents($argv[1])); exit(is_object($d) ? 0 : 1);' "$schema_temporary/$schema.json"; then
+        printf 'Error: invalid Composer schema: %s\n' "$schema" >&2
+        exit 1
+    fi
+done
+
 source_hash=$(php -r 'echo hash_file("sha256", $argv[1]);' "$temporary")
 printf '{"version":"%s","source_sha256":"%s"}\n' "$version" "$source_hash" > "$metadata_temporary"
 mv -f "$temporary" "$destination"
 mv -f "$metadata_temporary" "$metadata"
+mkdir -p "$schema_destination"
+for schema in composer-lock-schema composer-repository-schema composer-schema; do
+    mv -f "$schema_temporary/$schema.json" "$schema_destination/$schema.json"
+done
 chmod +x "$destination" 2>/dev/null || true
 
-printf 'Arranger %s installed. Try: php arranger require vendor/package\n' "$version"
+printf 'Arranger %s installed with Composer schemas in %s. Try: php arranger require vendor/package\n' "$version" "$schema_destination"

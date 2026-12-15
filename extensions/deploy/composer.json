@@ -1,0 +1,17 @@
+{
+  "name": "feluqa/arranger-deploy",
+  "description": "Deployment commands for Arranger",
+  "type": "arranger-extension",
+  "extra": {
+    "arranger": {
+      "extension": {
+        "name": "deploy",
+        "entry": "extension.php",
+        "builtin": true
+      }
+    }
+  },
+  "autoload-dev": {
+    "files": []
+  }
+}

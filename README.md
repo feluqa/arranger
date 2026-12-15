@@ -75,7 +75,41 @@ Arranger extracts package archives with PHP's `ZipArchive` extension when availa
 
 ### Project manifest
 
-Arranger uses one project manifest: if `composer.json` exists, Arranger reads and updates it directly. Otherwise, it creates `dependencies.php.json`. It never mirrors requirements into both files. Arranger-specific paths use the same `extra.arranger.paths` structure in either manifest.
+Arranger uses `composer.json` as its project manifest and writes a Composer-shaped `composer.lock`. Path overrides live under `extra.arranger.paths`.
+
+Create a starter project from Packagist or a Git repository with `php arranger create-project vendor/package [directory] [version]`. This operation enables transitive dependency downloads for the operation only.
+
+Bundled extensions can be listed with `php arranger extensions` and installed with `php arranger extensions add deploy`. Their entrypoints live under `vendor/.arranger/extensions/<name>` and are required only when an extension command is requested. They are excluded from the application's `vendor/autoload.php`.
+
+An extension manifest declares its entrypoint in `extra.arranger.extension`:
+
+```json
+{
+  "name": "feluqa/arranger-deploy",
+  "type": "arranger-extension",
+  "extra": {
+    "arranger": {
+      "extension": { "name": "deploy", "entry": "extension.php" }
+    }
+  }
+}
+```
+
+Command classes use the same attribute as built-in commands; the first token in `usage` is the command name, so it is written only once:
+
+```php
+#[Arranger\Extension\Command('deploy:check [--verbose]', 'Check the deployment target')]
+final class DeployCheckCommand implements Arranger\Extension\CommandInterface
+{
+    public function execute(array $arguments, Arranger\Extension\Context $context): int
+    {
+        $context->info('Deployment target is ready.');
+        return 0;
+    }
+}
+```
+
+Arranger injects `Arranger\Extension\Context`, which provides project and vendor paths, console output, process execution, settings, and the Composer manifest. The Composer manifest and lock validator lives in the single-file CLI; the installers place only Composer's JSON schema assets in `vendor/.arranger/schemas/`.
 
 ## Feedback
 

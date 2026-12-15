@@ -14,6 +14,7 @@ $destination = Join-Path (Get-Location).Path 'arranger'
 $metadata = Join-Path (Get-Location).Path 'arranger.version.json'
 $temporary = "$destination.tmp-$PID"
 $metadataTemporary = "$metadata.tmp-$PID"
+$schemaTemporary = Join-Path (Get-Location).Path ".arranger.schemas.tmp-$PID"
 $sourceRef = if ($version -eq 'main') { 'refs/heads/main' } else { "refs/tags/$version" }
 $sourceUrl = "https://raw.githubusercontent.com/feluqa/arranger/$sourceRef/arranger"
 
@@ -31,6 +32,25 @@ try {
         throw 'Downloaded Arranger source failed PHP syntax validation.'
     }
 
+    if ($env:ARRANGER_VENDOR_DIR) {
+        $vendorDirectory = $env:ARRANGER_VENDOR_DIR
+    } else {
+        $vendorDirectory = & php -r '$m = is_file("composer.json") ? json_decode(file_get_contents("composer.json"), true) : []; echo is_string($m["config"]["vendor-dir"] ?? null) ? $m["config"]["vendor-dir"] : "vendor";'
+        if ($LASTEXITCODE -ne 0) { throw 'Could not read the Composer vendor directory.' }
+    }
+    if (-not $vendorDirectory -or $vendorDirectory -in @('.', '/', '\')) {
+        throw 'Refusing to install schemas into an invalid vendor directory.'
+    }
+    $schemaDestination = Join-Path $vendorDirectory '.arranger/schemas'
+    New-Item -ItemType Directory -Force -Path $schemaTemporary | Out-Null
+    foreach ($schema in @('composer-lock-schema', 'composer-repository-schema', 'composer-schema')) {
+        $schemaUrl = "https://raw.githubusercontent.com/feluqa/arranger/$sourceRef/schemas/$schema.json"
+        $schemaPath = Join-Path $schemaTemporary "$schema.json"
+        Invoke-WebRequest -Uri $schemaUrl -OutFile $schemaPath -UseBasicParsing
+        & php -r '$d = json_decode(file_get_contents($argv[1])); exit(is_object($d) ? 0 : 1);' $schemaPath
+        if ($LASTEXITCODE -ne 0) { throw "Invalid Composer schema: $schema" }
+    }
+
     $sourceHash = (Get-FileHash -Path $temporary -Algorithm SHA256).Hash.ToLowerInvariant()
     $metadataJson = @{ version = $version; source_sha256 = $sourceHash } | ConvertTo-Json -Compress
     $utf8WithoutBom = [System.Text.UTF8Encoding]::new($false)
@@ -38,9 +58,14 @@ try {
 
     Move-Item -Force $temporary $destination
     Move-Item -Force $metadataTemporary $metadata
-Write-Host "Arranger $version installed. Try: php arranger require vendor/package"
+    New-Item -ItemType Directory -Force -Path $schemaDestination | Out-Null
+    foreach ($schema in @('composer-lock-schema', 'composer-repository-schema', 'composer-schema')) {
+        Move-Item -Force (Join-Path $schemaTemporary "$schema.json") (Join-Path $schemaDestination "$schema.json")
+    }
+Write-Host "Arranger $version installed with Composer schemas in $schemaDestination. Try: php arranger require vendor/package"
 }
 finally {
     if (Test-Path $temporary) { Remove-Item -Force $temporary }
     if (Test-Path $metadataTemporary) { Remove-Item -Force $metadataTemporary }
+    if (Test-Path $schemaTemporary) { Remove-Item -Recurse -Force $schemaTemporary }
 }

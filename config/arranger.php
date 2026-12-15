@@ -2,9 +2,10 @@
 declare(strict_types=1);
 
 // Arranger settings. Environment variables override these values.
+// repository_url accepts one base URL or an array of repository base URLs.
 // Keep GitHub credentials in GITHUB_TOKEN; never put secrets in this file.
 return array (
-  'repository_url' => 'https://repo.packagist.org',
+  'repository_url' => ['https://repo.packagist.org'],
   'user_agent' => 'Arranger (+https://github.com/feluqa/arranger)',
   'metadata_ttl' => 3600,
   'max_archive_bytes' => 1073741824,

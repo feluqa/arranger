@@ -1,0 +1,20 @@
+{
+    "require": {
+        "php": "^8.5",
+        "laravel/framework": "^13.47"
+    },
+    "extra": {
+        "arranger": {
+            "paths": {
+                "storage": "storage",
+                "tmp": "storage/tmp",
+                "cache": "storage/cache",
+                "logs": "storage/logs",
+                "config": "config"
+            }
+        }
+    },
+    "config": {
+        "vendor-dir": "vendor"
+    }
+}

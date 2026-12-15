@@ -1,10 +1,10 @@
 # Composer compatibility
 
-Arranger uses Composer package metadata and understands a focused subset of Composer's project and package metadata. A project has one active manifest: when `composer.json` exists, Arranger reads and updates it directly; otherwise Arranger uses `dependencies.php.json`. It does not copy requirements between the two files. In either manifest, Arranger-specific paths use `extra.arranger.paths`.
+Arranger uses Composer package metadata and understands a focused subset of Composer's project and package metadata. A project has one active manifest: Arranger reads and updates `composer.json`. Arranger-specific paths use `extra.arranger.paths`.
 
 Supported autoload rules include PSR-4, PSR-0, classmap, and files. Common version constraints, platform requirements, Git dependencies, and Packagist distribution archives are supported.
 
-Arranger does not read `composer.lock`, implement every Composer constraint or manifest feature, load Composer plugins, or reproduce Composer's full script-event system. Its lockfile is `dependencies.php.lock`. The generated `vendor/autoload.php` checks the PHP and extension requirements of the project and locked packages, then caches a successful check in `vendor/autoload.php.check` for that requirement set and PHP runtime. Avoid sharing the same `vendor/` directory with Composer; use a separate vendor path if both tools are needed.
+Arranger reads and writes Composer's `composer.lock` package arrays, development package arrays, platform requirements, and content hash. It keeps only resolver transport details it needs in an `_arranger` package field; Composer ignores this additional metadata. Arranger does not implement every Composer constraint or manifest feature, load Composer plugins, or reproduce Composer's full script-event system. The generated `vendor/autoload.php` checks the PHP and extension requirements of the project and locked packages, then caches a successful check in `vendor/autoload.php.check` for that requirement set and PHP runtime. Avoid sharing the same `vendor/` directory with Composer; use a separate vendor path if both tools are needed.
 
 ## `.gitattributes` and release archives
 
