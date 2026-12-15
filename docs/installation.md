@@ -15,14 +15,14 @@ cd /path/to/my-php-project
 ### macOS and Linux
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.sh | ARRANGER_VERSION=main sh
+curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.sh | ARRANGER_VERSION=latest sh
 php arranger require vendor/package
 ```
 
 If `curl` is unavailable, use `wget`:
 
 ```sh
-wget -qO- https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.sh | ARRANGER_VERSION=main sh
+wget -qO- https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.sh | ARRANGER_VERSION=latest sh
 php arranger require vendor/package
 ```
 
@@ -32,7 +32,7 @@ The POSIX installer also works in Windows Git Bash and WSL.
 
 ```powershell
 Set-Location C:\path\to\my-php-project
-$env:ARRANGER_VERSION = 'main'
+$env:ARRANGER_VERSION = 'latest'
 irm https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.ps1 | iex
 php arranger require vendor/package
 ```
@@ -47,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/tags/v0.3.0/in
 
 In PowerShell, set `$env:ARRANGER_VERSION = 'v0.3.0'` before piping the `refs/tags/v0.3.0/install.ps1` URL to `iex`.
 
-Replace `v0.3.0` in these commands with the tag of the release you want. The unpinned installer examples above use the current `main` branch.
+Replace `v0.3.0` in these commands with the tag of the release you want. The unpinned installer examples above resolve the latest stable tag. `ARRANGER_VERSION=main` is accepted as a compatibility alias for `latest`; it never downloads the branch.
 
 ## Manual installation
 
@@ -67,7 +67,7 @@ If you want the manager outside the project root, run its installer from `tools/
 
 ```sh
 mkdir -p tools
-(cd tools && curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.sh | ARRANGER_VERSION=main sh)
+(cd tools && curl -fsSL https://raw.githubusercontent.com/feluqa/arranger/refs/heads/main/install.sh | ARRANGER_VERSION=latest sh)
 php tools/arranger require vendor/package
 ```
 

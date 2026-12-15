@@ -1,7 +1,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$version = if ($env:ARRANGER_VERSION) { $env:ARRANGER_VERSION } else { 'main' }
+$version = if ($env:ARRANGER_VERSION) { $env:ARRANGER_VERSION } else { 'latest' }
 if ($version -notmatch '^[A-Za-z0-9._-]+$') {
     throw 'ARRANGER_VERSION may contain only letters, digits, dots, underscores, and hyphens.'
 }
@@ -15,10 +15,20 @@ $metadata = Join-Path (Get-Location).Path 'arranger.version.json'
 $temporary = "$destination.tmp-$PID"
 $metadataTemporary = "$metadata.tmp-$PID"
 $schemaTemporary = Join-Path (Get-Location).Path ".arranger.schemas.tmp-$PID"
-$sourceRef = if ($version -eq 'main') { 'refs/heads/main' } else { "refs/tags/$version" }
-$sourceUrl = "https://raw.githubusercontent.com/feluqa/arranger/$sourceRef/arranger"
 
 try {
+    if ($version -eq 'latest' -or $version -eq 'main') {
+        Write-Host 'Resolving the latest stable Arranger tag...'
+        $tags = Invoke-RestMethod -Uri 'https://api.github.com/repos/feluqa/arranger/tags?per_page=100' -Headers @{ 'User-Agent' = 'Feluqa Arranger Installer' }
+        $stableTags = @($tags | Where-Object { $_.name -match '^v?\d+(?:\.\d+){1,3}$' } | Sort-Object { [version]($_.name -replace '^[vV]', '') } -Descending)
+        if ($stableTags.Count -eq 0) {
+            throw 'GitHub returned no stable Arranger release tags.'
+        }
+        $version = $stableTags[0].name
+    }
+    $sourceRef = "refs/tags/$version"
+    $sourceUrl = "https://raw.githubusercontent.com/feluqa/arranger/$sourceRef/arranger"
+
     Write-Host "Downloading Feluqa Arranger $version into $((Get-Location).Path)..."
     Invoke-WebRequest -Uri $sourceUrl -OutFile $temporary -UseBasicParsing
 

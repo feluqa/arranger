@@ -122,6 +122,40 @@ try {
     [$status, , $updateNotice] = run_command($updateCommand, $temporaryRoot);
     check($status === 0 && str_contains($updateNotice, 'Arranger v99.0.0 is available') && file_get_contents($curlLog) === 'x', 'reuse the cached update check during its 12-hour interval');
 
+    $installerDirectory = $temporaryRoot . '/latest-installer-project';
+    $installerBin = $temporaryRoot . '/latest-installer-bin';
+    make_directory($installerDirectory);
+    make_directory($installerBin);
+    $installerCurl = $installerBin . '/curl';
+    $installerUrlLog = $temporaryRoot . '/installer-urls.log';
+    file_put_contents($installerCurl, <<<'SH'
+#!/bin/sh
+output=''
+url=''
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o) output=$2; shift 2 ;;
+        --) shift; url=$1; shift ;;
+        *) shift ;;
+    esac
+done
+printf '%s\\n' "$url" >> "$ARRANGER_INSTALL_URL_LOG"
+case "$url" in
+    *api.github.com/repos/feluqa/arranger/tags*) printf '%s' '[{"name":"v9.8.7"},{"name":"v10.0.0-beta"}]' > "$output" ;;
+    */refs/tags/v9.8.7/arranger) printf '%s\\n' '<?php' 'declare(strict_types=1);' 'const BASE_PATH = __DIR__;' > "$output" ;;
+    */refs/tags/v9.8.7/schemas/*.json) printf '%s' '{}' > "$output" ;;
+    *) printf 'Unexpected installer URL: %s\\n' "$url" >&2; exit 1 ;;
+esac
+SH
+    );
+    chmod($installerCurl, 0755);
+    $installerCommand = ['env', 'ARRANGER_VERSION=main', 'ARRANGER_INSTALL_URL_LOG=' . $installerUrlLog, 'PATH=' . $installerBin . PATH_SEPARATOR . getenv('PATH'), 'sh', $projectRoot . '/install.sh'];
+    [$status, $installerOutput, $installerError] = run_command($installerCommand, $installerDirectory);
+    $installedMetadata = json_decode((string) @file_get_contents($installerDirectory . '/arranger.version.json'), true);
+    $installerUrls = (string) @file_get_contents($installerUrlLog);
+    check($status === 0 && ($installedMetadata['version'] ?? null) === 'v9.8.7' && str_contains($installerOutput, 'Arranger v9.8.7 installed'), 'installer resolves main to the latest stable tag' . ($installerError !== '' ? ": $installerError" : ''));
+    check(!str_contains($installerUrls, 'refs/heads/main') && str_contains($installerUrls, 'refs/tags/v9.8.7'), 'installer only downloads Arranger source and schemas from the resolved tag');
+
     $retryProject = $temporaryRoot . '/metadata-retry-project';
     $retryBin = $temporaryRoot . '/retry-bin';
     make_directory($retryProject);
