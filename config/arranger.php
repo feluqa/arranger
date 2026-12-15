@@ -7,6 +7,7 @@ declare(strict_types=1);
 return array (
   'repository_url' => ['https://repo.packagist.org'],
   'user_agent' => 'Arranger (+https://github.com/feluqa/arranger)',
+  'update_check_interval' => 43200,
   'metadata_ttl' => 3600,
   'max_archive_bytes' => 1073741824,
   'store_source_code' => false,

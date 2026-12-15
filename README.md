@@ -79,7 +79,7 @@ Arranger uses `composer.json` as its project manifest and writes a Composer-shap
 
 Create a starter project from Packagist or a Git repository with `php arranger create-project vendor/package [directory] [version]`. This operation enables transitive dependency downloads for the operation only.
 
-Bundled extensions can be listed with `php arranger extensions` and installed with `php arranger extensions add deploy`. Their entrypoints live under `vendor/.arranger/extensions/<name>` and are required only when an extension command is requested. They are excluded from the application's `vendor/autoload.php`.
+Run `php arranger extensions` for an interactive extension shell. Type `list`, `add deploy`, or `deploy` to enter that extension's shell; leave with `:q` or `exit`. `php arranger extensions list` and `php arranger extensions add deploy` work as direct commands too. In non-interactive use, `php arranger extensions deploy` prints the extension's commands instead of waiting for input. Extension entrypoints live under `vendor/.arranger/extensions/<name>`, are loaded on demand, and are excluded from the application's `vendor/autoload.php`.
 
 An extension manifest declares its entrypoint in `extra.arranger.extension`:
 
@@ -95,21 +95,26 @@ An extension manifest declares its entrypoint in `extra.arranger.extension`:
 }
 ```
 
-Command classes use the same attribute as built-in commands; the first token in `usage` is the command name, so it is written only once:
+An extension entrypoint returns a command table. Each command provides a display name, description, and execution closure; Arranger passes the command arguments and its runtime context to the closure:
 
 ```php
-#[Arranger\Extension\Command('deploy:check [--verbose]', 'Check the deployment target')]
-final class DeployCheckCommand implements Arranger\Extension\CommandInterface
-{
-    public function execute(array $arguments, Arranger\Extension\Context $context): int
-    {
-        $context->info('Deployment target is ready.');
-        return 0;
-    }
-}
+return [
+    'check' => [
+        'name' => 'Check',
+        'description' => 'Check the deployment target',
+        'execute' => static function (array $arguments, $context): int {
+            $context->info('Deployment target is ready.');
+            return 0;
+        },
+    ],
+];
 ```
 
-Arranger injects `Arranger\Extension\Context`, which provides project and vendor paths, console output, process execution, settings, and the Composer manifest. The Composer manifest and lock validator lives in the single-file CLI; the installers place only Composer's JSON schema assets in `vendor/.arranger/schemas/`.
+The extension name from Composer metadata prefixes command keys, so `check` is available as `deploy:check`. Closures can call local helpers and use the injected context for project paths, console output, process execution, settings, and the Composer manifest. Arranger checks GitHub for a newer release on first use and then at the configured interval (12 hours by default); the check has a short timeout and its result is cached in Arranger's per-project cache.
+
+`create-project` asks where to create the project when no directory is supplied. Confirm the current directory with `y`, choose the suggested package directory with `n`, or enter a directory name. Pass `.` explicitly for non-interactive creation in an empty current directory. Temporary files and staging directories live under `vendor/.arranger/tmp/`.
+
+The Composer manifest and lock validator lives in the single-file CLI; the installers place only Composer's JSON schema assets in `vendor/.arranger/schemas/`.
 
 ## Feedback
 

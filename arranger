@@ -23,11 +23,6 @@ namespace Arranger\Extension {
         public function execute(array $arguments, Context $context): int;
     }
 
-    interface ExtensionInterface
-    {
-        public function register(CommandRegistry $registry, Context $context): void;
-    }
-
     final class Context
     {
         public function __construct(
@@ -57,8 +52,25 @@ namespace Arranger\Extension {
             if (count($attributes) !== 1) throw new \InvalidArgumentException('Every command class must declare exactly one #[Command].');
             $definition = $attributes[0]->newInstance();
             if (!preg_match('~^[a-z0-9_-]+(?::[a-z0-9_-]+)?$~', $definition->name)) throw new \InvalidArgumentException("Invalid command name: {$definition->name}");
-            if (isset($this->commands[$definition->name])) throw new \InvalidArgumentException("Duplicate command: {$definition->name}");
-            $this->commands[$definition->name] = ['command' => $command, 'definition' => $definition];
+            $this->addEntry($definition->name, $command, $definition, $definition->name);
+        }
+
+        public function addDefinition(string $name, array $command): void
+        {
+            $handler = $command['execute'] ?? null;
+            if (!$handler instanceof \Closure) throw new \InvalidArgumentException("Extension command $name must provide an execute closure.");
+            if (!preg_match('~^[a-z0-9_-]+(?::[a-z0-9_-]+)?$~', $name)) throw new \InvalidArgumentException("Invalid command name: $name");
+            $usage = $command['usage'] ?? $name;
+            $description = $command['description'] ?? '';
+            if (!is_string($usage) || !is_string($description)) throw new \InvalidArgumentException("Invalid command metadata: $name");
+            $definition = new Command($usage, $description);
+            $this->addEntry($name, $handler, $definition, (string) ($command['name'] ?? $name));
+        }
+
+        private function addEntry(string $name, mixed $handler, Command $definition, string $label): void
+        {
+            if (isset($this->commands[$name])) throw new \InvalidArgumentException("Duplicate command: $name");
+            $this->commands[$name] = ['command' => $handler, 'definition' => $definition, 'label' => $label];
         }
 
         public function commands(): array { return $this->commands; }
@@ -293,6 +305,23 @@ function rrm(string $path): void {
     @rmdir($path);
 }
 
+function clear_directory_contents(string $path): void {
+    if (!is_dir($path) || is_link($path)) return;
+    foreach (array_diff(scandir($path) ?: [], ['.', '..']) as $entry) rrm($path . '/' . $entry);
+}
+
+function current_directory_ready_for_project(): bool {
+    $root = realpath(getcwd()) ?: getcwd();
+    $entries = array_values(array_diff(scandir($root) ?: [], ['.', '..']));
+    if (!$entries) return true;
+    $vendorPath = configured_vendor_path();
+    if (count($entries) !== 1 || $entries[0] !== basename($vendorPath) || realpath($vendorPath) !== $root . '/' . basename($vendorPath)) return false;
+    $arrangerPath = $vendorPath . '/.arranger';
+    if (!is_dir($arrangerPath) || is_link($arrangerPath)) return false;
+    $arrangerEntries = array_values(array_diff(scandir($arrangerPath) ?: [], ['.', '..']));
+    return !$arrangerEntries || $arrangerEntries === ['update-check.json'];
+}
+
 function read_json(string $file): array {
     if (!is_file($file)) return [];
     $d = json_decode((string) file_get_contents($file), true);
@@ -362,6 +391,7 @@ final class ConfigGenerator {
         $defaults = [
             'repository_url' => 'https://repo.packagist.org',
             'user_agent' => 'Arranger (+https://github.com/feluqa/arranger)',
+            'update_check_interval' => 43200,
             'metadata_ttl' => 3600,
             'max_archive_bytes' => 1073741824,
             'store_source_code' => false,
@@ -422,15 +452,33 @@ final class ArrangerCache {
         $directory = self::temporaryRoot();
         $prefix = preg_replace('~[^a-z0-9_-]~i', '', $prefix) ?: 'work';
         $path = tempnam($directory, 'arranger-' . $prefix . '-');
-        if ($path === false) fail("cannot create a temporary file in user cache: $directory");
+        if ($path === false) fail("cannot create a temporary file in vendor/.arranger/tmp: $directory");
+        register_shutdown_function(static fn() => @unlink($path));
         return $path;
     }
 
     public static function temporaryDirectory(string $prefix): string {
         $prefix = preg_replace('~[^a-z0-9_-]~i', '', $prefix) ?: 'work';
         $directory = self::temporaryRoot() . '/' . $prefix . '-' . bin2hex(random_bytes(6));
-        if (!mkdir($directory, 0777, true)) fail("cannot create a temporary directory in user cache: $directory");
+        if (!mkdir($directory, 0777, true)) fail("cannot create a temporary directory in vendor/.arranger/tmp: $directory");
+        register_shutdown_function(static fn() => rrm($directory));
         return $directory;
+    }
+
+    public static function updateCheckFile(): string {
+        $cacheRoot = self::userRoot();
+        if ($cacheRoot !== null) return $cacheRoot . '/update-check.json';
+        $vendorDirectory = getenv('ARRANGER_VENDOR_DIR');
+        if ($vendorDirectory === false) {
+            $manifest = is_file('composer.json') ? json_decode((string) @file_get_contents('composer.json'), true) : [];
+            $configured = is_array($manifest) ? ($manifest['config']['vendor-dir'] ?? null) : null;
+            $vendorDirectory = is_string($configured) ? $configured : 'vendor';
+        }
+        if (trim($vendorDirectory) === '' || $vendorDirectory === '.') $vendorDirectory = 'vendor';
+        if (!str_starts_with($vendorDirectory, '/') && !preg_match('~^[A-Za-z]:[\\\\/]~', $vendorDirectory)) {
+            $vendorDirectory = (realpath(getcwd()) ?: getcwd()) . '/' . $vendorDirectory;
+        }
+        return rtrim($vendorDirectory, '/\\') . '/.arranger/update-check.json';
     }
 
     public static function sourcePath(string $name, string $reference): ?string {
@@ -457,12 +505,20 @@ final class ArrangerCache {
             warn("source cache could not be created: " . dirname($target));
             return;
         }
-        $temporary = $target . '.tmp-' . getmypid();
+        $temporary = self::temporaryDirectory('source-cache');
+        $cache_saved = false;
+        register_shutdown_function(static function () use (&$cache_saved, $target): void {
+            if (!$cache_saved) rrm($target);
+        });
         copy_tree($source, $temporary);
-        if (!@rename($temporary, $target)) {
-            if (!is_dir($target)) warn("source cache could not be stored: $target");
-            rrm($temporary);
+        if (@rename($temporary, $target)) {
+            $cache_saved = true;
+            return;
         }
+        if (!is_dir($target)) copy_tree($temporary, $target);
+        $cache_saved = is_dir($target);
+        if (!$cache_saved) warn("source cache could not be stored: $target");
+        rrm($temporary);
     }
 
     private static function metadataEntries(): array {
@@ -481,12 +537,18 @@ final class ArrangerCache {
     }
 
     private static function temporaryRoot(): string {
-        $cacheRoot = self::userRoot();
-        $directory = ($cacheRoot ?? (getcwd() . '/.arranger')) . '/tmp';
-        if (!is_dir($directory) && !@mkdir($directory, 0777, true) && !is_dir($directory)) {
-            fail("cannot create userland temporary directory: $directory");
+        $vendorDirectory = rtrim(setting('vendor_dir', 'ARRANGER_VENDOR_DIR', 'vendor'), '/\\');
+        if ($vendorDirectory === '' || $vendorDirectory === '.' || $vendorDirectory === '/') {
+            fail('refusing to use this directory for Arranger temporary files');
         }
-        if (!is_writable($directory)) fail("userland temporary directory is not writable: $directory");
+        if (!str_starts_with($vendorDirectory, '/') && !preg_match('~^[A-Za-z]:[\\\\/]~', $vendorDirectory)) {
+            $vendorDirectory = getcwd() . '/' . $vendorDirectory;
+        }
+        $directory = rtrim($vendorDirectory, '/\\') . '/.arranger/tmp';
+        if (!is_dir($directory) && !@mkdir($directory, 0777, true) && !is_dir($directory)) {
+            fail("cannot create Arranger temporary directory: $directory");
+        }
+        if (!is_writable($directory)) fail("Arranger temporary directory is not writable: $directory");
         return $directory;
     }
 
@@ -753,27 +815,41 @@ function prefetch_metadata(array $names, bool $includeDev = false): void {
     $userAgent = setting('user_agent', 'ARRANGER_USER_AGENT', 'Arranger (+https://github.com/feluqa/arranger)');
     try {
         foreach (array_chunk($jobs, 32, true) as $chunk) {
-            $command = ['curl', '--parallel', '--parallel-immediate', '--parallel-max', '16', '-sS', '--connect-timeout', '4', '--max-time', '12', '--retry', '0', '-A', $userAgent];
             $files = [];
             foreach ($chunk as $jobKey => $job) {
-                $file = $directory . '/' . hash('sha256', $jobKey) . '.json';
-                $files[$jobKey] = $file;
-                array_push($command, '--output', $file, '--url', $job['repository'] . '/p2/' . $job['package'] . '.json');
+                $files[$jobKey] = $directory . '/' . hash('sha256', $jobKey) . '.json';
             }
             info('Fetching metadata for ' . count($chunk) . ' packages in parallel...');
             detail_items(array_column($chunk, 'package'));
-            [$status, , $error] = sh($command, null, true);
-            foreach ($chunk as $jobKey => $job) {
-                $body = is_file($files[$jobKey]) ? file_get_contents($files[$jobKey]) : false;
-                if (is_string($body) && is_array(json_decode($body, true))) {
-                    ArrangerCache::rememberMetadata($job['cache_key'], $body);
-                    continue;
+            $pending = $chunk;
+            for ($attempt = 0; $pending && $attempt < 2; $attempt++) {
+                if ($attempt > 0) {
+                    info('Retrying ' . count($pending) . ' metadata request(s) after a transient failure...');
+                    detail_items(array_column($pending, 'package'));
                 }
-                if ($status !== 0) {
-                    $url = $job['repository'] . '/p2/' . $job['package'] . '.json';
-                    $failure = classify_fetch_failure($url, $error, null);
-                    $GLOBALS['metadata_prefetch_failures'][$job['cache_key']] = [$url, $failure];
+                $command = ['curl', '--parallel', '--parallel-immediate', '--parallel-max', '16', '-sS', '--connect-timeout', '4', '--max-time', '12', '--retry', '0', '-A', $userAgent];
+                foreach ($pending as $jobKey => $job) {
+                    array_push($command, '--output', $files[$jobKey], '--url', $job['repository'] . '/p2/' . $job['package'] . '.json');
                 }
+                [$status, , $error] = sh($command, null, true);
+                $retry = [];
+                foreach ($pending as $jobKey => $job) {
+                    $body = is_file($files[$jobKey]) ? file_get_contents($files[$jobKey]) : false;
+                    if (is_string($body) && is_array(json_decode($body, true))) {
+                        ArrangerCache::rememberMetadata($job['cache_key'], $body);
+                        continue;
+                    }
+                    if ($status !== 0 && $attempt === 0) {
+                        $retry[$jobKey] = $job;
+                        continue;
+                    }
+                    if ($status !== 0) {
+                        $url = $job['repository'] . '/p2/' . $job['package'] . '.json';
+                        $failure = classify_fetch_failure($url, $error, null);
+                        $GLOBALS['metadata_prefetch_failures'][$job['cache_key']] = [$url, $failure];
+                    }
+                }
+                $pending = $retry;
             }
         }
     } finally {
@@ -2096,8 +2172,16 @@ function dump_with_hook(bool $o = false): void { dump_autoload($o); hook('post-a
 
 /* ---------------------------------------------------------------- commands */
 function extension_context(bool $dev = false, ?string $temporaryDirectory = null): Arranger\Extension\Context {
-    $root = realpath(getcwd()) ?: getcwd(); $vendorPath = vendor();
+    $root = realpath(getcwd()) ?: getcwd(); $vendorPath = configured_vendor_path();
     return new Arranger\Extension\Context($root, $vendorPath, static fn(string $message): mixed => info($message), static fn(array $command, string $cwd): array => sh($command, $cwd), static fn(string $name, mixed $default): mixed => settings()[$name] ?? $default, static fn(): array => manifest(), $dev, $temporaryDirectory);
+}
+
+function configured_vendor_path(): string {
+    $root = realpath(getcwd()) ?: getcwd();
+    $vendorDirectory = rtrim(setting('vendor_dir', 'ARRANGER_VENDOR_DIR', 'vendor'), '/\\');
+    if ($vendorDirectory === '' || $vendorDirectory === '.') return $root . '/vendor';
+    if (str_starts_with($vendorDirectory, '/') || preg_match('~^[A-Za-z]:[\\\\/]~', $vendorDirectory)) return $vendorDirectory;
+    return rtrim($root, '/\\') . '/' . $vendorDirectory;
 }
 function extension_registry(): Arranger\Extension\CommandRegistry {
     static $registry = null;
@@ -2121,8 +2205,12 @@ function extension_registry(): Arranger\Extension\CommandRegistry {
         $entry = realpath($packageRoot . '/' . $entryName);
         if ($entry === false || !str_starts_with($entry, $packageRoot . DIRECTORY_SEPARATOR) || !is_file($entry)) continue;
         $extension = require $entry;
-        if (!$extension instanceof Arranger\Extension\ExtensionInterface) continue;
-        $extension->register($registry, $context);
+        if (!is_array($extension)) continue;
+        foreach ($extension as $commandName => $definition) {
+            if (!is_string($commandName) || !is_array($definition)) continue;
+            $qualifiedName = str_contains($commandName, ':') ? $commandName : $extensionName . ':' . $commandName;
+            $registry->addDefinition($qualifiedName, $definition);
+        }
         $installedNames[$extensionName] = true;
     }
     return $registry;
@@ -2132,43 +2220,113 @@ function load_extension_command(string $name, array $arguments, bool $dev = fals
     $context = extension_context($dev, $temporaryDirectory);
     $entry = $registry->find($name);
     if (!$entry) return false;
-    exit($entry['command']->execute($arguments, $context));
+    exit(execute_command_entry($entry, $arguments, $context));
+}
+
+function execute_command_entry(array $entry, array $arguments, Arranger\Extension\Context $context): int {
+    $handler = $entry['command'];
+    return $handler instanceof Arranger\Extension\CommandInterface
+        ? $handler->execute($arguments, $context)
+        : $handler($arguments, $context);
+}
+
+function bundled_extensions(): array {
+    $bundledRoot = BASE_PATH . '/extensions';
+    $vendorRoot = vendor() . '/.arranger/extensions';
+    $extensions = [];
+    foreach (glob($bundledRoot . '/*/composer.json') ?: [] as $manifestFile) {
+        $metadata = read_json($manifestFile)['extra']['arranger']['extension'] ?? [];
+        if (is_string($metadata['name'] ?? null)) $extensions[$metadata['name']] = ['path' => dirname($manifestFile), 'installed' => is_dir($vendorRoot . '/' . $metadata['name'])];
+    }
+    foreach (glob($vendorRoot . '/*/composer.json') ?: [] as $manifestFile) {
+        $metadata = read_json($manifestFile)['extra']['arranger']['extension'] ?? [];
+        if (is_string($metadata['name'] ?? null)) $extensions[$metadata['name']] ??= ['path' => dirname($manifestFile), 'installed' => true];
+    }
+    ksort($extensions);
+    return $extensions;
+}
+
+function print_extensions(): void {
+    $extensions = bundled_extensions();
+    if (!$extensions) { echo "No extensions available.\n"; return; }
+    foreach ($extensions as $name => $extension) echo '  ' . $name . ($extension['installed'] ? ' (installed)' : ' (available)') . "\n";
+}
+
+function install_extension(string $name): void {
+    if (!preg_match('~^[a-z0-9][a-z0-9_-]*$~', $name)) fail("invalid extension name: $name", 2);
+    $source = BASE_PATH . '/extensions/' . $name;
+    $manifestFile = $source . '/composer.json';
+    if (!is_file($manifestFile)) fail("unknown bundled extension: $name", 2);
+    $metadata = read_json($manifestFile)['extra']['arranger']['extension'] ?? [];
+    if (($metadata['name'] ?? null) !== $name || !is_string($metadata['entry'] ?? null) || !is_file($source . '/' . $metadata['entry'])) fail("invalid extension metadata: $name", 2);
+    $target = vendor() . '/.arranger/extensions/' . $name;
+    rrm($target);
+    $installation_succeeded = false;
+    register_shutdown_function(static function () use (&$installation_succeeded, $target): void {
+        if (!$installation_succeeded) rrm($target);
+    });
+    copy_tree($source, $target);
+    $installation_succeeded = true;
+    ok("Installed extension $name");
+}
+
+function print_extension_commands(string $namespace, Arranger\Extension\CommandRegistry $registry): void {
+    $commands = array_filter($registry->commands(), static fn(array $entry, string $name): bool => str_starts_with($name, $namespace . ':'), ARRAY_FILTER_USE_BOTH);
+    if (!$commands) { echo "No commands are registered for $namespace.\n"; return; }
+    foreach ($commands as $commandName => $entry) {
+        echo '  ' . c('36', substr($commandName, strlen($namespace) + 1)) . '  ' . c('90', $entry['definition']->description) . "\n";
+    }
+}
+
+function extension_shell(?string $namespace): void {
+    $interactive = function_exists('stream_isatty') && stream_isatty(STDIN);
+    $registry = extension_registry();
+    if ($namespace !== null && !isset(bundled_extensions()[$namespace])) fail("unknown extension: $namespace", 2);
+    if (!$interactive) {
+        if ($namespace === null) {
+            echo "Extensions: list, add <name>, or enter an extension name.\n";
+            print_extensions();
+        } else {
+            echo "Commands in $namespace:\n";
+            print_extension_commands($namespace, $registry);
+        }
+        return;
+    }
+
+    echo $namespace === null
+        ? "Arranger extensions. Type list, add <name>, or an extension name. Type :q or exit to leave.\n"
+        : "Arranger $namespace. Type a command, help, :q, or exit.\n";
+    while (true) {
+        fwrite(STDOUT, c('36', ($namespace ?? 'extensions') . '> '));
+        $input = fgets(STDIN);
+        if ($input === false) { echo "\n"; return; }
+        $parts = preg_split('~\s+~', trim($input), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        if (!$parts) continue;
+        $action = strtolower($parts[0]);
+        if (in_array($action, [':q', 'exit', 'quit'], true)) return;
+        if ($namespace === null) {
+            if ($action === 'list') { print_extensions(); continue; }
+            if ($action === 'add' && isset($parts[1])) { install_extension($parts[1]); continue; }
+            if (isset(bundled_extensions()[$action])) { $namespace = $action; print_extension_commands($namespace, $registry); continue; }
+            $commandName = $action;
+        } else {
+            if (in_array($action, ['help', '?'], true)) { print_extension_commands($namespace, $registry); continue; }
+            $commandName = str_contains($action, ':') ? $action : $namespace . ':' . $action;
+        }
+        $entry = $registry->find($commandName);
+        if ($entry === null) { warn("unknown extension command: $commandName"); continue; }
+        $status = execute_command_entry($entry, array_slice($parts, 1), extension_context());
+        if ($status !== 0) warn("command $commandName exited with status $status");
+    }
 }
 
 function cmd_extensions(array $args): void {
-    $action = $args[0] ?? 'list';
-    $bundledRoot = BASE_PATH . '/extensions';
-    $vendorRoot = vendor() . '/.arranger/extensions';
-    if ($action === 'list' && count($args) === 1) {
-        $extensions = [];
-        foreach (glob($bundledRoot . '/*/composer.json') ?: [] as $manifestFile) {
-            $metadata = read_json($manifestFile)['extra']['arranger']['extension'] ?? [];
-            if (is_string($metadata['name'] ?? null)) $extensions[$metadata['name']] = ['path' => dirname($manifestFile), 'installed' => is_dir($vendorRoot . '/' . $metadata['name'])];
-        }
-        foreach (glob($vendorRoot . '/*/composer.json') ?: [] as $manifestFile) {
-            $metadata = read_json($manifestFile)['extra']['arranger']['extension'] ?? [];
-            if (is_string($metadata['name'] ?? null)) $extensions[$metadata['name']] ??= ['path' => dirname($manifestFile), 'installed' => true];
-        }
-        if (!$extensions) { echo "No extensions available.\n"; return; }
-        ksort($extensions);
-        foreach ($extensions as $name => $extension) echo '  ' . $name . ($extension['installed'] ? ' (installed)' : ' (available)') . "\n";
-        return;
-    }
-    if ($action === 'add' && count($args) === 2) {
-        $name = $args[1];
-        if (!preg_match('~^[a-z0-9][a-z0-9_-]*$~', $name)) fail("invalid extension name: $name", 2);
-        $source = $bundledRoot . '/' . $name;
-        $manifestFile = $source . '/composer.json';
-        if (!is_file($manifestFile)) fail("unknown bundled extension: $name", 2);
-        $metadata = read_json($manifestFile)['extra']['arranger']['extension'] ?? [];
-        if (($metadata['name'] ?? null) !== $name || !is_string($metadata['entry'] ?? null) || !is_file($source . '/' . $metadata['entry'])) fail("invalid extension metadata: $name", 2);
-        $target = $vendorRoot . '/' . $name;
-        rrm($target);
-        copy_tree($source, $target);
-        ok("Installed extension $name");
-        return;
-    }
-    fail('usage: extensions [list] | extensions add <name>', 2);
+    if (!$args) { extension_shell(null); return; }
+    $action = strtolower($args[0]);
+    if ($action === 'list' && count($args) === 1) { print_extensions(); return; }
+    if ($action === 'add' && count($args) === 2) { install_extension($args[1]); return; }
+    if (count($args) === 1) { extension_shell($action); return; }
+    fail('usage: extensions [list] | extensions add <name> | extensions <name>', 2);
 }
 
 function apply(array $m, array $packages, string $tmp, bool $save, string $event, bool $dev = false, bool $checkSecurity = true): void {
@@ -2248,18 +2406,50 @@ function cmd_require(array $args, string $tmp, bool $dev): void {
     apply($m, $packages, $tmp, true, 'post-install-cmd', $dev);
 }
 
+function suggested_project_directory(string $package): string {
+    $packagePath = $package;
+    if (is_git($package)) {
+        [$gitUrl] = git_url($package);
+        $packagePath = (string) (parse_url($gitUrl, PHP_URL_PATH) ?: $gitUrl);
+    }
+    $suggested = basename(rtrim($packagePath, '/\\'));
+    $suggested = preg_replace('~\.git$~i', '', $suggested) ?? $suggested;
+    return $suggested !== '' && $suggested !== '.' ? $suggested : 'project';
+}
+
+function create_project_directory(string $package, ?string $directory): string {
+    if ($directory !== null) return $directory;
+    if (!function_exists('stream_isatty') || !stream_isatty(STDIN)) {
+        fail('create-project needs confirmation or a directory in non-interactive use; pass . to select the current directory', 2);
+    }
+    $suggested = suggested_project_directory($package);
+    fwrite(STDOUT, "Create $package in the current directory? [Y/n or directory name; default: $suggested] ");
+    $answer = trim((string) fgets(STDIN));
+    if ($answer === '' || in_array(strtolower($answer), ['y', 'yes'], true)) return '.';
+    if (in_array(strtolower($answer), ['n', 'no'], true)) return $suggested;
+    return $answer;
+}
+
 function cmd_create_project(array $args): void {
     if (!$args || count($args) > 3) fail('usage: create-project <package|git-url> [directory] [version]', 2);
     [$package, $directory, $version] = array_pad($args, 3, null);
-    $directory ??= basename(str_replace('/', '-', preg_replace('~\.git$~', '', $package) ?? $package));
-    if (file_exists($directory)) fail("target already exists: $directory", 2);
+    $directory = create_project_directory($package, $directory);
+    $targetIsCurrent = $directory === '.' || (realpath($directory) !== false && realpath($directory) === realpath(getcwd()));
+    if ($targetIsCurrent) {
+        if (!current_directory_ready_for_project()) fail('current directory must be empty before creating a project here', 2);
+        $directory = '.';
+    } elseif (file_exists($directory)) {
+        fail("target already exists: $directory", 2);
+    }
     if (!is_git($package)) check_name($package);
     ArrangerCache::metadataLocation();
     $projectTmp = ArrangerCache::temporaryDirectory('create-project');
     register_shutdown_function(static fn() => rrm($projectTmp));
     $removeCreatedProject = false;
-    register_shutdown_function(static function () use (&$removeCreatedProject, $directory): void {
-        if ($removeCreatedProject) rrm($directory);
+    register_shutdown_function(static function () use (&$removeCreatedProject, $directory, $targetIsCurrent): void {
+        if (!$removeCreatedProject) return;
+        if ($targetIsCurrent) clear_directory_contents($directory);
+        else rrm($directory);
     });
     try {
         if (is_git($package)) {
@@ -2272,8 +2462,7 @@ function cmd_create_project(array $args): void {
                 $constraint = $version ?? '*';
                 write_json('composer.json', ['require' => [$package => $constraint]]);
                 $stageVendor = vendor();
-                $stage = "$stageVendor/.arranger-stage";
-                mkdir($stage);
+                $stage = ArrangerCache::temporaryDirectory('template');
                 $packageName = is_git($package) ? $package : check_name($package);
                 $projectManifest = manifest();
                 $packageOptions = [
@@ -2303,8 +2492,7 @@ function cmd_create_project(array $args): void {
             try {
                 $projectManifest = manifest();
                 write_project_manifest($projectManifest);
-                $childTmp = vendor() . '/.arranger-tmp-' . getmypid();
-                if (!mkdir($childTmp)) fail('cannot create dependency staging directory');
+                $childTmp = ArrangerCache::temporaryDirectory('project-dependencies');
                 try {
                     $packages = resolve(manifest(), $childTmp, [], true, true);
                     apply(manifest(), $packages, $childTmp, true, 'post-install-cmd', true);
@@ -2611,6 +2799,63 @@ function cmd_self_update(): void {
     ok("Arranger updated to $latest. Run the command again to use the new version.");
 }
 
+function check_arranger_update(string $command): void {
+    if (getenv('ARRANGER_NO_UPDATE_CHECK') === '1' || $command === 'self' || !has('curl')) return;
+    $interval = settings()['update_check_interval'] ?? 43200;
+    if (!is_numeric($interval) || (int) $interval < 1) return;
+    $cacheFile = ArrangerCache::updateCheckFile();
+    $cached = is_file($cacheFile) ? json_decode((string) @file_get_contents($cacheFile), true) : null;
+    $latest = is_array($cached) && is_string($cached['latest'] ?? null) ? $cached['latest'] : null;
+    $checkedAt = is_array($cached) && is_int($cached['checked_at'] ?? null) ? $cached['checked_at'] : 0;
+    if (time() - $checkedAt >= (int) $interval) {
+        $url = 'https://api.github.com/repos/feluqa/arranger/tags?per_page=100';
+        $userAgent = setting('user_agent', 'ARRANGER_USER_AGENT', 'Arranger (+https://github.com/feluqa/arranger)');
+        $nullDevice = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
+        $pipes = [];
+        $process = @proc_open(
+            ['curl', '-fsSL', '--connect-timeout', '0.5', '--max-time', '1.5', '--retry', '0', '-A', $userAgent, '--', $url],
+            [0 => ['file', $nullDevice, 'r'], 1 => ['pipe', 'w'], 2 => ['file', $nullDevice, 'a']],
+            $pipes
+        );
+        $status = 1;
+        $body = '';
+        if (is_resource($process)) {
+            $body = stream_get_contents($pipes[1]);
+            fclose($pipes[1]);
+            $status = proc_close($process);
+            if (!is_string($body)) $body = '';
+        }
+        $tags = $status === 0 ? json_decode($body, true) : null;
+        if (is_array($tags)) {
+            foreach ($tags as $tag) {
+                $tagName = is_array($tag) && is_string($tag['name'] ?? null) ? $tag['name'] : null;
+                if ($tagName === null || preg_match('~^v?\d+(?:\.\d+){1,3}$~i', $tagName) !== 1) continue;
+                if ($latest === null || version_compare(ltrim($tagName, 'vV'), ltrim($latest, 'vV'), '>')) $latest = $tagName;
+            }
+        }
+        $cache = json_encode(['checked_at' => time(), 'latest' => $latest], JSON_UNESCAPED_SLASHES);
+        if (is_string($cache)) {
+            $cacheDirectory = dirname($cacheFile);
+            if (!is_dir($cacheDirectory)) @mkdir($cacheDirectory, 0777, true);
+            $temporary = $cacheFile . '.tmp-' . getmypid();
+            if (@file_put_contents($temporary, $cache . "\n", LOCK_EX) !== false) @rename($temporary, $cacheFile);
+            @unlink($temporary);
+        }
+    }
+    if ($latest === null) return;
+    $versionFile = BASE_PATH . '/arranger.version.json';
+    $sourceHash = is_file(__FILE__) ? hash_file('sha256', __FILE__) : false;
+    $installed = is_file($versionFile) ? json_decode((string) @file_get_contents($versionFile), true) : null;
+    if (!is_string($sourceHash) || !is_array($installed) || !is_string($installed['version'] ?? null)
+        || !hash_equals((string) ($installed['source_sha256'] ?? ''), $sourceHash)) return;
+    $currentVersion = ltrim($installed['version'], 'vV');
+    $latestVersion = ltrim($latest, 'vV');
+    if (preg_match('~^\\d+(?:\\.\\d+){1,3}~', $latestVersion) !== 1) return;
+    if (preg_match('~^\\d+(?:\\.\\d+){1,3}$~', $currentVersion) !== 1 || version_compare($currentVersion, $latestVersion, '<')) {
+        warn("Arranger $latest is available; run './arranger self update'.");
+    }
+}
+
 #[Arranger\Extension\Command('add <local-file.php>...', 'Add local PHP files to the autoloader')]
 final class ArrangerAddCommand implements Arranger\Extension\CommandInterface {
     public function execute(array $arguments, Arranger\Extension\Context $context): int { cmd_add($arguments); return 0; }
@@ -2626,7 +2871,7 @@ final class ArrangerCreateProjectCommand implements Arranger\Extension\CommandIn
     public function execute(array $arguments, Arranger\Extension\Context $context): int { cmd_create_project($arguments); return 0; }
 }
 
-#[Arranger\Extension\Command('extensions [list] | extensions add <name>', 'List or install bundled extensions')]
+#[Arranger\Extension\Command('extensions [list] | extensions add <name> | extensions <name>', 'Open the extension shell or manage bundled extensions')]
 final class ArrangerExtensionsCommand implements Arranger\Extension\CommandInterface {
     public function execute(array $arguments, Arranger\Extension\Context $context): int { cmd_extensions($arguments); return 0; }
 }
@@ -2739,6 +2984,7 @@ function cmd_help(Arranger\Extension\CommandRegistry $registry): void {
 $args = array_values(array_filter(array_slice($argv, 1), static fn(string $arg): bool => $arg !== '--profile'));
 $cmd = array_shift($args) ?? 'help';
 if (in_array($cmd, ['--version', '-V'], true)) $cmd = 'version';
+check_arranger_update($cmd);
 $commands = builtin_command_registry();
 if ($cmd === 'version') {
     if ($args) fail('usage: arranger --version', 2);
@@ -2759,11 +3005,10 @@ putenv('GIT_TERMINAL_PROMPT=0');
 putenv('GIT_ALLOW_PROTOCOL=https:http:ssh:git:file');
 putenv('PATH=' . setting('vendor_dir', 'ARRANGER_VENDOR_DIR', 'vendor') . '/bin' . PATH_SEPARATOR . getenv('PATH'));
 
-/* staging lives next to vendor/ so that rename() never crosses filesystems */
+/* staging lives below vendor/.arranger/tmp so package installs can be renamed atomically */
 $tmp = null;
 if ($definition?->staged === true) {
-    $tmp = vendor() . '/.arranger-tmp-' . getmypid();
-    if (!mkdir($tmp)) fail("cannot create temporary working directory: $tmp");
+    $tmp = ArrangerCache::temporaryDirectory('operation');
     info("Working directory: $tmp");
     register_shutdown_function('rrm', $tmp);
 }

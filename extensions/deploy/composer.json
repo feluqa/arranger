@@ -10,8 +10,5 @@
         "builtin": true
       }
     }
-  },
-  "autoload-dev": {
-    "files": []
   }
 }

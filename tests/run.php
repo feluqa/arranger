@@ -13,6 +13,7 @@ $projectRoot = dirname(__DIR__);
 $arranger = $projectRoot . DIRECTORY_SEPARATOR . 'arranger';
 $temporaryRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'arranger-tests-' . bin2hex(random_bytes(6));
 $passed = 0;
+putenv('ARRANGER_NO_UPDATE_CHECK=1');
 
 function check(bool $condition, string $message): void
 {
@@ -100,7 +101,39 @@ try {
     check($status === 0, 'version command exits successfully' . ($stderr !== '' ? ": $stderr" : ''));
     check(str_contains($stdout, 'PHP runtime'), 'version command reports PHP runtime');
     [$status, , $stderr] = run_command(['env', '-u', 'HOME', '-u', 'USERPROFILE', PHP_BINARY, $arranger, '--version'], $temporaryRoot);
-    check($status === 0 && is_dir($temporaryRoot . '/.arranger/tmp'), 'use project userland temporary storage when no home cache is available' . ($stderr !== '' ? ": $stderr" : ''));
+    check($status === 0 && is_dir($temporaryRoot . '/vendor/.arranger/tmp'), 'use vendor/.arranger/tmp when no home cache is available' . ($stderr !== '' ? ": $stderr" : ''));
+    [$status, , $createPromptError] = run_command([PHP_BINARY, $arranger, 'create-project', 'demo/template'], $temporaryRoot);
+    check($status !== 0 && str_contains($createPromptError, 'needs confirmation or a directory'), 'require a target choice for non-interactive create-project');
+    $updateInstall = $temporaryRoot . '/update-check-install';
+    $fakeBin = $temporaryRoot . '/fake-bin';
+    make_directory($updateInstall . '/config');
+    make_directory($fakeBin);
+    $updateArranger = $updateInstall . '/arranger';
+    copy($arranger, $updateArranger);
+    $updateSourceHash = hash_file('sha256', $updateArranger);
+    file_put_contents($updateInstall . '/arranger.version.json', json_encode(['version' => '0.1.0', 'source_sha256' => $updateSourceHash]));
+    $fakeCurl = $fakeBin . '/curl';
+    $curlLog = $temporaryRoot . '/update-check-curl.log';
+    file_put_contents($fakeCurl, "#!/bin/sh\nprintf x >> \"\$ARRANGER_TEST_CURL_LOG\"\nprintf '%s' '[{\"name\":\"v99.0.0\"}]'\n");
+    chmod($fakeCurl, 0755);
+    $updateCommand = ['env', '-u', 'ARRANGER_NO_UPDATE_CHECK', 'ARRANGER_TEST_CURL_LOG=' . $curlLog, 'PATH=' . $fakeBin . PATH_SEPARATOR . getenv('PATH'), PHP_BINARY, $updateArranger, '--version'];
+    [$status, , $updateNotice] = run_command($updateCommand, $temporaryRoot);
+    check($status === 0 && str_contains($updateNotice, 'Arranger v99.0.0 is available'), 'check for an Arranger update at launch');
+    [$status, , $updateNotice] = run_command($updateCommand, $temporaryRoot);
+    check($status === 0 && str_contains($updateNotice, 'Arranger v99.0.0 is available') && file_get_contents($curlLog) === 'x', 'reuse the cached update check during its 12-hour interval');
+
+    $retryProject = $temporaryRoot . '/metadata-retry-project';
+    $retryBin = $temporaryRoot . '/retry-bin';
+    make_directory($retryProject);
+    make_directory($retryBin);
+    file_put_contents($retryProject . '/composer.json', '{}');
+    $retryCurl = $retryBin . '/curl';
+    $retryCount = $temporaryRoot . '/metadata-retry-count';
+    file_put_contents($retryCurl, "#!/bin/sh\nif [ \"\$1\" = '--version' ]; then printf '%s\\n' 'curl 8.0.0'; exit 0; fi\ncount=0\n[ -f \"\$ARRANGER_RETRY_COUNT\" ] && count=\$(cat \"\$ARRANGER_RETRY_COUNT\")\ncount=\$((count + 1))\nprintf '%s' \"\$count\" > \"\$ARRANGER_RETRY_COUNT\"\nif [ \"\$count\" -eq 1 ]; then exit 28; fi\noutput=''\nwhile [ \"\$#\" -gt 0 ]; do\n  if [ \"\$1\" = '--output' ]; then output=\"\$2\"; shift 2; else shift; fi\ndone\nprintf '%s' '{\"packages\":{\"demo/missing\":[]}}' > \"\$output\"\n");
+    chmod($retryCurl, 0755);
+    $retryCommand = ['env', 'ARRANGER_RETRY_COUNT=' . $retryCount, 'ARRANGER_REPO_URL=https://registry.example.test', 'PATH=' . $retryBin . PATH_SEPARATOR . getenv('PATH'), PHP_BINARY, $arranger, 'require', 'demo/missing'];
+    [$status, $retryOutput, $retryError] = run_command($retryCommand, $retryProject);
+    check($status !== 0 && str_contains($retryOutput, 'Retrying 1 metadata request') && file_get_contents($retryCount) === '2' && !str_contains($retryError, 'Cannot reach the package registry'), 'retry transient metadata failures before reporting a registry outage');
 
     $autoload = ['autoload' => ['psr-4' => ['Demo\\' => 'src/']]];
     test_psr4_manifest($temporaryRoot, $autoload);
@@ -119,19 +152,10 @@ try {
     file_put_contents($extensionDirectory . '/extension.php', <<<'PHP'
 <?php
 declare(strict_types=1);
-use Arranger\Extension\Command;
-use Arranger\Extension\CommandInterface;
-use Arranger\Extension\CommandRegistry;
-use Arranger\Extension\Context;
-use Arranger\Extension\ExtensionInterface;
-return new class implements ExtensionInterface {
-    public function register(CommandRegistry $registry, Context $context): void
-    {
-        $registry->add(new #[Command('deploy:check', 'Dynamic extension command')] class implements CommandInterface {
-            public function execute(array $arguments, Context $context): int { echo "dynamic extension\n"; return 0; }
-        });
-    }
-};
+$run_check = static function (array $arguments, $context): int { echo "dynamic extension\n"; return 0; };
+return [
+    'check' => ['name' => 'check', 'description' => 'Dynamic extension command', 'execute' => $run_check],
+];
 PHP);
     [$status, $autoloadOutput, $autoloadError] = run_command([PHP_BINARY, $arranger, 'autoload'], $contractProject);
     check($status === 0, 'generate application autoloader with an installed extension');
@@ -140,6 +164,10 @@ PHP);
     check($status === 0 && str_contains($extensionOutput, 'dynamic extension'), 'load PHP-declared extension command on demand');
     [$status, $availableExtensions] = run_command([PHP_BINARY, $arranger, 'extensions', 'list'], $contractProject);
     check($status === 0 && str_contains($availableExtensions, 'deploy'), 'list bundled extensions');
+    [$status, $extensionShell] = run_command([PHP_BINARY, $arranger, 'extensions', 'deploy'], $contractProject);
+    check($status === 0 && str_contains($extensionShell, 'check') && !str_contains($extensionShell, 'usage:'), 'open an extension command shell without requiring install syntax');
+    [$status, $extensionMenu] = run_command([PHP_BINARY, $arranger, 'extensions'], $contractProject);
+    check($status === 0 && str_contains($extensionMenu, 'list, add <name>'), 'show extension menu for non-interactive use');
     [$status, $installOutput, $installError] = run_command([PHP_BINARY, $arranger, 'extensions', 'add', 'deploy'], $contractProject);
     check($status === 0 && is_file($extensionDirectory . '/composer.json'), 'install bundled extension via Arranger' . ($installError !== '' ? ": $installError" : ''));
     $invalidProject = $temporaryRoot . '/invalid-manifest';
