@@ -17,4 +17,6 @@ Use `--dev` to add, install, or update development requirements. `add` registers
 
 `php check` queries the [PHP.net release feed](https://www.php.net/releases/index.php?json&version=8&max=9) using the running `PHP_MAJOR_VERSION` and `max=9`; it reports whether the current branch is archived or has a newer patch release, and lists maintained branches in the response. The result is cached using the configured metadata lifetime.
 
+Extension namespaces open their interactive command shell directly: `php arranger <namespace>` or `php arranger <namespace>:`. A fully qualified command such as `php arranger <namespace>:<command>` executes directly. Inside the shell, `list` and `help` show available commands; `:q` and `exit` leave the shell.
+
 Arranger writes `composer.lock`. It writes requirements and autoload rules to `composer.json`.

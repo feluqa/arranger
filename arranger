@@ -3029,19 +3029,26 @@ if ($commandEntry !== null) {
     $status = $commandEntry['command']->execute($args, $context);
     if ($status !== 0) exit($status);
 } else {
-    $all = scripts(); // shortcut: "arranger test" == "run test"
-    if (isset($all[$cmd])) {
-        run_script($cmd, $args, $all);
-    } elseif (str_contains($cmd, ':') && load_extension_command($cmd, $args, $dev, $tmp)) {
-        exit;
+    $extension_namespace = null;
+    if (str_ends_with($cmd, ':')) $extension_namespace = substr($cmd, 0, -1);
+    elseif (!str_contains($cmd, ':')) $extension_namespace = $cmd;
+    if ($extension_namespace !== null && isset(bundled_extensions()[$extension_namespace])) {
+        extension_shell($extension_namespace);
     } else {
-        $closest = null;
-        $distance = 3;
-        foreach (array_keys($commands->commands()) as $candidate) {
-            $current = levenshtein($cmd, $candidate);
-            if ($current < $distance) { $distance = $current; $closest = $candidate; }
+        $all = scripts(); // shortcut: "arranger test" == "run test"
+        if (isset($all[$cmd])) {
+            run_script($cmd, $args, $all);
+        } elseif (str_contains($cmd, ':') && load_extension_command($cmd, $args, $dev, $tmp)) {
+            exit;
+        } else {
+            $closest = null;
+            $distance = 3;
+            foreach (array_keys($commands->commands()) as $candidate) {
+                $current = levenshtein($cmd, $candidate);
+                if ($current < $distance) { $distance = $current; $closest = $candidate; }
+            }
+            fail("unknown command '$cmd' (see help)" . ($closest !== null ? ". Did you mean '$closest'?" : ''), 2);
         }
-        fail("unknown command '$cmd' (see help)" . ($closest !== null ? ". Did you mean '$closest'?" : ''), 2);
     }
 }
 }
