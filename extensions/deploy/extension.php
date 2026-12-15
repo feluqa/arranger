@@ -1,7 +1,26 @@
 <?php
 declare(strict_types=1);
 
-$ensure_config = static function ($context): ?array {
+$select_auth_method = static function (?string $requested = null): ?string {
+    if ($requested !== null) {
+        $method = strtolower($requested);
+        if (in_array($method, ['1', 'key', 'private-key'], true)) return 'private-key';
+        if (in_array($method, ['2', 'password'], true)) return 'password';
+        fwrite(STDERR, "Choose private-key or password authentication.\n");
+        return null;
+    }
+    if (!function_exists('stream_isatty') || !stream_isatty(STDIN)) return 'private-key';
+
+    while (true) {
+        fwrite(STDOUT, "SSH authentication method:\n  1) Private key (recommended)\n  2) Password (requires sshpass)\nSelect [1/2, default 1]: ");
+        $answer = trim((string) fgets(STDIN));
+        if ($answer === '' || in_array(strtolower($answer), ['1', 'key', 'private-key'], true)) return 'private-key';
+        if (in_array(strtolower($answer), ['2', 'password'], true)) return 'password';
+        fwrite(STDERR, "Choose 1 for private-key or 2 for password.\n");
+    }
+};
+
+$ensure_config = static function ($context, string $auth_method = 'private-key'): ?array {
     $config_path = $context->projectRoot . '/arranger.deploy.json';
     $gitignore_path = $context->projectRoot . '/.gitignore';
     $gitignore_entry = '/arranger.deploy.json';
@@ -21,11 +40,9 @@ $ensure_config = static function ($context): ?array {
                 'transport' => 'ssh',
                 'port' => 22,
                 'strict-host-key-checking' => true,
-                'auth' => [
-                    'method' => 'private-key',
-                    'private-key-path' => '~/.ssh/id_ed25519',
-                    'passphrase-env' => 'SSH_KEY_PASSPHRASE',
-                ],
+                'auth' => $auth_method === 'password'
+                    ? ['method' => 'password', 'password-env' => 'DEPLOY_SSH_PASSWORD']
+                    : ['method' => 'private-key', 'private-key-path' => '~/.ssh/id_ed25519', 'passphrase-env' => 'SSH_KEY_PASSPHRASE'],
                 'actions' => ['before-deploy' => '', 'after-deploy' => ''],
             ],
         ];
@@ -67,6 +84,41 @@ $ensure_config = static function ($context): ?array {
         return null;
     }
     return $config;
+};
+
+$prepare_config = static function ($context) use ($ensure_config, $select_auth_method): ?array {
+    $config_path = $context->projectRoot . '/arranger.deploy.json';
+    $auth_method = is_file($config_path) ? 'private-key' : $select_auth_method();
+    if ($auth_method === null) return null;
+    return $ensure_config($context, $auth_method);
+};
+
+$set_auth_method = static function (array $config, string $auth_method): ?array {
+    if (!is_array($config['destination'] ?? null)) {
+        fwrite(STDERR, "arranger.deploy.json must define a destination object before changing its authentication method.\n");
+        return null;
+    }
+    $auth = is_array($config['destination']['auth'] ?? null) ? $config['destination']['auth'] : [];
+    $auth['method'] = $auth_method;
+    if ($auth_method === 'password') {
+        $auth['password-env'] = is_string($auth['password-env'] ?? null) ? $auth['password-env'] : 'DEPLOY_SSH_PASSWORD';
+        unset($auth['private-key-path'], $auth['passphrase-env']);
+    } else {
+        $auth['private-key-path'] = is_string($auth['private-key-path'] ?? null) ? $auth['private-key-path'] : '~/.ssh/id_ed25519';
+        $auth['passphrase-env'] = is_string($auth['passphrase-env'] ?? null) ? $auth['passphrase-env'] : 'SSH_KEY_PASSPHRASE';
+        unset($auth['password-env']);
+    }
+    $config['destination']['auth'] = $auth;
+    return $config;
+};
+
+$write_config = static function ($context, array $config): bool {
+    $json = json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    if (!is_string($json) || file_put_contents($context->projectRoot . '/arranger.deploy.json', $json . "\n", LOCK_EX) === false) {
+        fwrite(STDERR, "Could not write arranger.deploy.json.\n");
+        return false;
+    }
+    return true;
 };
 
 $find_executable = static function (string $name): ?string {
@@ -292,10 +344,32 @@ $run_action = static function (string $action, string $label, array $deployment,
 };
 
 return [
+    'deploy:method' => [
+        'description' => 'Choose private-key or password SSH authentication',
+        'execute' => static function (array $arguments, $context) use ($ensure_config, $select_auth_method, $set_auth_method, $write_config): int {
+            if (count($arguments) > 1) {
+                fwrite(STDERR, "usage: deploy:method [private-key|password]\n");
+                return 2;
+            }
+            if (!$arguments && (!function_exists('stream_isatty') || !stream_isatty(STDIN))) {
+                fwrite(STDERR, "usage: deploy:method [private-key|password]\n");
+                return 2;
+            }
+            $auth_method = $select_auth_method($arguments[0] ?? null);
+            if ($auth_method === null) return 2;
+
+            $config = $ensure_config($context, $auth_method);
+            if ($config === null) return 1;
+            $config = $set_auth_method($config, $auth_method);
+            if ($config === null || !$write_config($context, $config)) return 1;
+            $context->info("SSH authentication method set to $auth_method.");
+            return 0;
+        },
+    ],
     'deploy:check' => [
         'description' => 'Validate source, SSH target, and deployment tools',
-        'execute' => static function (array $arguments, $context) use ($ensure_config, $validate_config): int {
-            $config = $ensure_config($context);
+        'execute' => static function (array $arguments, $context) use ($prepare_config, $validate_config): int {
+            $config = $prepare_config($context);
             if ($config === null) return 1;
             $deployment = $validate_config($config, $context);
             if ($deployment === null) return 1;
@@ -306,8 +380,8 @@ return [
     ],
     'deploy:push' => [
         'description' => 'Sync project files to the configured SSH destination',
-        'execute' => static function (array $arguments, $context) use ($ensure_config, $validate_config, $ssh_base_arguments, $ssh_arguments, $run_process, $run_action): int {
-            $config = $ensure_config($context);
+        'execute' => static function (array $arguments, $context) use ($prepare_config, $validate_config, $ssh_base_arguments, $ssh_arguments, $run_process, $run_action): int {
+            $config = $prepare_config($context);
             if ($config === null) return 1;
             $deployment = $validate_config($config, $context);
             if ($deployment === null) return 1;
