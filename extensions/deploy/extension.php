@@ -61,7 +61,14 @@ $ensure_config = static function ($context, string $auth_method = 'private-key')
         return null;
     }
     $entries = preg_split('~\R~', $gitignore) ?: [];
-    if (!in_array($gitignore_entry, array_map('trim', $entries), true)) {
+    $ignore_entry_exists = false;
+    foreach ($entries as $entry) {
+        if (trim($entry) === $gitignore_entry) {
+            $ignore_entry_exists = true;
+            break;
+        }
+    }
+    if (!$ignore_entry_exists) {
         $separator = $gitignore !== '' && !str_ends_with($gitignore, "\n") ? "\n" : '';
         if (file_put_contents($gitignore_path, $gitignore . $separator . $gitignore_entry . "\n", LOCK_EX) === false) {
             if ($created_config) @unlink($config_path);
@@ -396,7 +403,11 @@ return [
 
             $command = ['rsync', '-az', '--no-owner', '--no-group', '--partial', '--info=progress2', '--stats', '--timeout=30', '--out-format=%i %n%L'];
             foreach ($deployment['excludes'] as $pattern) array_push($command, '--exclude', $pattern);
-            $ssh_command_string = implode(' ', array_map('escapeshellarg', $ssh_base_arguments($deployment)));
+            $quoted_ssh_arguments = [];
+            foreach ($ssh_base_arguments($deployment) as $ssh_argument) {
+                $quoted_ssh_arguments[] = escapeshellarg($ssh_argument);
+            }
+            $ssh_command_string = implode(' ', $quoted_ssh_arguments);
             array_push($command, '-e', $ssh_command_string, rtrim($deployment['source_directory'], '/') . '/', $target);
 
             $context->info("Syncing files to {$destination['user']}@{$destination['host']}:{$destination['directory']}...");
