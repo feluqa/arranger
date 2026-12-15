@@ -20,7 +20,7 @@ $valid_release_tag = static fn(string $tag): bool => preg_match('~^v(0|[1-9][0-9
 
 return [
     'tag:publish' => [
-        'description' => 'Prepare and publish an Arranger release tag',
+        'description' => 'Prepare and publish a Git project release tag',
         'usage' => 'tag:publish',
         'execute' => static function (array $arguments, $context) use ($is_tty, $color, $ask, $is_yes, $report_failure, $valid_release_tag): int {
             if ($arguments) {
@@ -37,19 +37,19 @@ return [
                     break;
                 }
             }
-            if ($git_path === null) return $report_failure('Git is required to publish an Arranger release.');
+            if ($git_path === null) return $report_failure('Git is required to publish a project release.');
 
             [$status, $repo_root, $error] = $context->run([$git_path, 'rev-parse', '--show-toplevel']);
-            if ($status !== 0 || $repo_root === '') return $report_failure('Run tag:publish inside the Arranger Git repository.');
+            if ($status !== 0 || $repo_root === '') return $report_failure('Run tag:publish inside a Git repository.');
             $repo_root = rtrim($repo_root, "\r\n");
 
-            $remote = getenv('ARRANGER_REMOTE');
+            $remote = getenv('TAG_REMOTE');
             $remote = $remote === false || $remote === '' ? 'origin' : $remote;
             if (preg_match('~^[A-Za-z0-9][A-Za-z0-9._/-]*$~', $remote) !== 1) {
-                return $report_failure('ARRANGER_REMOTE must be a valid Git remote name.');
+                return $report_failure('TAG_REMOTE must be a valid Git remote name.');
             }
             [$status] = $context->run([$git_path, 'remote', 'get-url', $remote], $repo_root);
-            if ($status !== 0) return $report_failure("Git remote '$remote' does not exist. Set ARRANGER_REMOTE to a valid remote.");
+            if ($status !== 0) return $report_failure("Git remote '$remote' does not exist. Set TAG_REMOTE to a configured remote.");
 
             [$status, $working_tree, $error] = $context->run([$git_path, 'status', '--porcelain', '--untracked-files=normal'], $repo_root);
             if ($status !== 0) return $report_failure('Could not inspect the Git working tree.');
@@ -179,7 +179,7 @@ return [
                     $context->run(array_merge([$git_path, 'reset', '--'], array_keys($doc_changes)), $repo_root);
                     return $report_failure('Could not stage the release documentation; restored the original files.');
                 }
-                [$status] = $context->run([$git_path, 'commit', '-m', "docs: prepare $next_tag release"], $repo_root);
+                [$status] = $context->run([$git_path, 'commit', '-m', "docs: prepare release $next_tag"], $repo_root);
                 if ($status !== 0) {
                     foreach ($doc_originals as $relative_path => $contents) {
                         file_put_contents($repo_root . DIRECTORY_SEPARATOR . $relative_path, $contents, LOCK_EX);
@@ -192,14 +192,13 @@ return [
                 if ($status !== 0) return $report_failure("Documentation commit exists locally but could not be pushed to $remote/$branch.");
             }
 
-            [$status] = $context->run([$git_path, 'tag', '-a', $next_tag, '-m', "Arranger $next_tag"], $repo_root);
+            [$status] = $context->run([$git_path, 'tag', '-a', $next_tag, '-m', "Release $next_tag"], $repo_root);
             if ($status !== 0) return $report_failure("Could not create annotated tag $next_tag.");
             $context->info("Pushing release tag $next_tag to $remote...");
             [$status] = $context->run([$git_path, 'push', $remote, "refs/tags/$next_tag"], $repo_root);
             if ($status !== 0) return $report_failure("Tag $next_tag exists locally but could not be pushed; retry with: git push $remote $next_tag");
 
-            $context->info("Published Arranger $next_tag.");
-            fwrite(STDOUT, $color('2', 'Tags: https://github.com/feluqa/arranger/tags') . "\n");
+            $context->info("Published release $next_tag.");
             return 0;
         },
     ],

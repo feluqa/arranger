@@ -1,6 +1,6 @@
 {
   "name": "feluqa/arranger-tag",
-  "description": "Prepare and publish Arranger release tags",
+  "description": "Prepare and publish Git project release tags",
   "type": "arranger-extension",
   "extra": {
     "arranger": {
