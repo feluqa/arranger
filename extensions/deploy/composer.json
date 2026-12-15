@@ -5,9 +5,7 @@
   "extra": {
     "arranger": {
       "extension": {
-        "name": "deploy",
-        "entry": "extension.php",
-        "builtin": true
+        "entry": "extension.php"
       }
     }
   }

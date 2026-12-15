@@ -148,13 +148,13 @@ try {
     check(is_array($lock) && isset($lock['packages'], $lock['packages-dev'], $lock['platform'], $lock['content-hash']), 'composer.lock contains Composer lock fields');
     $extensionDirectory = $contractProject . '/vendor/.arranger/extensions/deploy';
     make_directory($extensionDirectory);
-    file_put_contents($extensionDirectory . '/composer.json', json_encode(['type' => 'arranger-extension', 'extra' => ['arranger' => ['extension' => ['name' => 'deploy', 'entry' => 'extension.php']]]]));
+    file_put_contents($extensionDirectory . '/composer.json', json_encode(['name' => 'test/arranger-deploy', 'type' => 'arranger-extension', 'extra' => ['arranger' => ['extension' => ['entry' => 'extension.php']]]]));
     file_put_contents($extensionDirectory . '/extension.php', <<<'PHP'
 <?php
 declare(strict_types=1);
 $run_check = static function (array $arguments, $context): int { echo "dynamic extension\n"; return 0; };
 return [
-    'check' => ['name' => 'check', 'description' => 'Dynamic extension command', 'execute' => $run_check],
+    'deploy:check' => ['description' => 'Dynamic extension command', 'execute' => $run_check],
 ];
 PHP);
     [$status, $autoloadOutput, $autoloadError] = run_command([PHP_BINARY, $arranger, 'autoload'], $contractProject);
@@ -169,7 +169,7 @@ PHP);
     [$status, $extensionMenu] = run_command([PHP_BINARY, $arranger, 'extensions'], $contractProject);
     check($status === 0 && str_contains($extensionMenu, 'list, add <name>'), 'show extension menu for non-interactive use');
     [$status, $installOutput, $installError] = run_command([PHP_BINARY, $arranger, 'extensions', 'add', 'deploy'], $contractProject);
-    check($status === 0 && is_file($extensionDirectory . '/composer.json'), 'install bundled extension via Arranger' . ($installError !== '' ? ": $installError" : ''));
+    check($status === 0 && is_file($contractProject . '/vendor/.arranger/extensions/arranger-deploy/composer.json'), 'install bundled extension via Arranger' . ($installError !== '' ? ": $installError" : ''));
     $invalidProject = $temporaryRoot . '/invalid-manifest';
     make_directory($invalidProject);
     file_put_contents($invalidProject . '/composer.json', '{"name": 17}');

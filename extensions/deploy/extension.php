@@ -11,8 +11,7 @@ $deployment_config = static function ($context): array {
 };
 
 return [
-    'check' => [
-        'name' => 'check',
+    'deploy:check' => [
         'description' => 'Check deployment target configuration',
         'execute' => static function (array $arguments, $context) use ($deployment_config): int {
             $config = $deployment_config($context);
@@ -26,8 +25,7 @@ return [
             return 0;
         },
     ],
-    'push' => [
-        'name' => 'push',
+    'deploy:push' => [
         'description' => 'Run the configured deployment process',
         'execute' => static function (array $arguments, $context) use ($deployment_config): int {
             $config = $deployment_config($context);

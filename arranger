@@ -52,7 +52,7 @@ namespace Arranger\Extension {
             if (count($attributes) !== 1) throw new \InvalidArgumentException('Every command class must declare exactly one #[Command].');
             $definition = $attributes[0]->newInstance();
             if (!preg_match('~^[a-z0-9_-]+(?::[a-z0-9_-]+)?$~', $definition->name)) throw new \InvalidArgumentException("Invalid command name: {$definition->name}");
-            $this->addEntry($definition->name, $command, $definition, $definition->name);
+            $this->addEntry($definition->name, $command, $definition);
         }
 
         public function addDefinition(string $name, array $command): void
@@ -64,13 +64,13 @@ namespace Arranger\Extension {
             $description = $command['description'] ?? '';
             if (!is_string($usage) || !is_string($description)) throw new \InvalidArgumentException("Invalid command metadata: $name");
             $definition = new Command($usage, $description);
-            $this->addEntry($name, $handler, $definition, (string) ($command['name'] ?? $name));
+            $this->addEntry($name, $handler, $definition);
         }
 
-        private function addEntry(string $name, mixed $handler, Command $definition, string $label): void
+        private function addEntry(string $name, mixed $handler, Command $definition): void
         {
             if (isset($this->commands[$name])) throw new \InvalidArgumentException("Duplicate command: $name");
-            $this->commands[$name] = ['command' => $handler, 'definition' => $definition, 'label' => $label];
+            $this->commands[$name] = ['command' => $handler, 'definition' => $definition];
         }
 
         public function commands(): array { return $this->commands; }
@@ -1647,8 +1647,8 @@ function sync(array $packages, string $tmp): void {
     foreach ($staged as $name => $dir) {
         $package = $packages[$name];
         $extension = ($package['package_type'] ?? '') === 'arranger-extension';
-        $extensionName = $package['extra']['arranger']['extension']['name'] ?? basename(str_replace('/', '-', $name));
-        if ($extension && (!is_string($extensionName) || !preg_match('~^[a-z0-9][a-z0-9_-]*$~', $extensionName))) fail("invalid extension name declared by $name");
+        $extensionName = basename($name);
+        if ($extension && !preg_match('~^[a-z0-9][a-z0-9_-]*$~', $extensionName)) fail("invalid extension package name: $name");
         $target = $extension ? "$vendor/.arranger/extensions/$extensionName" : "$vendor/$name";
         rrm($target);
         @mkdir(dirname($target), 0777, true);
@@ -1664,12 +1664,13 @@ function sync(array $packages, string $tmp): void {
             ok("Removed $name");
         }
     }
+    $bundledExtensionPackages = array_map(static fn(string $file): mixed => read_json($file)['name'] ?? null, glob(BASE_PATH . '/extensions/*/composer.json') ?: []);
     foreach (glob("$vendor/.arranger/extensions/*/composer.json") ?: [] as $extensionManifestFile) {
         $extensionManifest = read_json($extensionManifestFile);
-        $metadata = $extensionManifest['extra']['arranger']['extension'] ?? [];
-        $extensionName = $metadata['name'] ?? '';
-        if (($metadata['builtin'] ?? false) === true || in_array($extensionManifest['name'] ?? '', array_keys($packages), true)) continue;
-        if (is_string($extensionName)) { rrm(dirname($extensionManifestFile)); ok("Removed extension $extensionName"); }
+        $extensionPackage = $extensionManifest['name'] ?? '';
+        if (in_array($extensionPackage, $bundledExtensionPackages, true) || in_array($extensionPackage, array_keys($packages), true)) continue;
+        rrm(dirname($extensionManifestFile));
+        if (is_string($extensionPackage) && $extensionPackage !== '') ok("Removed extension $extensionPackage");
     }
     rrm("$vendor/bin");
     foreach ($packages as $name => $p) {
@@ -2196,10 +2197,10 @@ function extension_registry(): Arranger\Extension\CommandRegistry {
         $packageRoot = dirname($manifestFile);
         $packageManifest = read_json($manifestFile);
         $metadata = $packageManifest['extra']['arranger']['extension'] ?? [];
-        $extensionName = $metadata['name'] ?? null;
-        if (!is_string($extensionName) || !preg_match('~^[a-z0-9][a-z0-9_-]*$~', $extensionName) || isset($installedNames[$extensionName])) continue;
+        $packageName = $packageManifest['name'] ?? null;
+        if (!is_string($packageName) || isset($installedNames[$packageName])) continue;
         $isInstalled = str_starts_with($manifestFile, $vendorRoot . DIRECTORY_SEPARATOR);
-        if (!$isInstalled && is_dir($vendorRoot . '/' . $extensionName)) continue;
+        if (!$isInstalled && is_dir($vendorRoot . '/' . basename($packageName))) continue;
         $entryName = $metadata['entry'] ?? null;
         if (!is_string($entryName) || str_contains($entryName, '..') || str_starts_with($entryName, '/')) continue;
         $entry = realpath($packageRoot . '/' . $entryName);
@@ -2207,11 +2208,11 @@ function extension_registry(): Arranger\Extension\CommandRegistry {
         $extension = require $entry;
         if (!is_array($extension)) continue;
         foreach ($extension as $commandName => $definition) {
-            if (!is_string($commandName) || !is_array($definition)) continue;
-            $qualifiedName = str_contains($commandName, ':') ? $commandName : $extensionName . ':' . $commandName;
-            $registry->addDefinition($qualifiedName, $definition);
+            if (!is_string($commandName) || !is_array($definition) || !preg_match('~^[a-z0-9_-]+:[a-z0-9_-]+$~', $commandName)) continue;
+            if ($registry->find($commandName) !== null) continue;
+            $registry->addDefinition($commandName, $definition);
         }
-        $installedNames[$extensionName] = true;
+        $installedNames[$packageName] = true;
     }
     return $registry;
 }
@@ -2235,12 +2236,16 @@ function bundled_extensions(): array {
     $vendorRoot = vendor() . '/.arranger/extensions';
     $extensions = [];
     foreach (glob($bundledRoot . '/*/composer.json') ?: [] as $manifestFile) {
-        $metadata = read_json($manifestFile)['extra']['arranger']['extension'] ?? [];
-        if (is_string($metadata['name'] ?? null)) $extensions[$metadata['name']] = ['path' => dirname($manifestFile), 'installed' => is_dir($vendorRoot . '/' . $metadata['name'])];
+        $extensionName = basename(dirname($manifestFile));
+        $packageName = read_json($manifestFile)['name'] ?? null;
+        $installedDirectory = is_string($packageName) ? basename($packageName) : $extensionName;
+        $extensions[$extensionName] = ['path' => dirname($manifestFile), 'installed' => is_dir($vendorRoot . '/' . $installedDirectory)];
     }
-    foreach (glob($vendorRoot . '/*/composer.json') ?: [] as $manifestFile) {
-        $metadata = read_json($manifestFile)['extra']['arranger']['extension'] ?? [];
-        if (is_string($metadata['name'] ?? null)) $extensions[$metadata['name']] ??= ['path' => dirname($manifestFile), 'installed' => true];
+    foreach (array_keys(extension_registry()->commands()) as $commandName) {
+        if (!str_contains($commandName, ':')) continue;
+        [$namespace] = explode(':', $commandName, 2);
+        $extensions[$namespace] ??= ['path' => null, 'installed' => true];
+        $extensions[$namespace]['installed'] = true;
     }
     ksort($extensions);
     return $extensions;
@@ -2258,8 +2263,10 @@ function install_extension(string $name): void {
     $manifestFile = $source . '/composer.json';
     if (!is_file($manifestFile)) fail("unknown bundled extension: $name", 2);
     $metadata = read_json($manifestFile)['extra']['arranger']['extension'] ?? [];
-    if (($metadata['name'] ?? null) !== $name || !is_string($metadata['entry'] ?? null) || !is_file($source . '/' . $metadata['entry'])) fail("invalid extension metadata: $name", 2);
-    $target = vendor() . '/.arranger/extensions/' . $name;
+    if (!is_string($metadata['entry'] ?? null) || str_contains($metadata['entry'], '..') || str_starts_with($metadata['entry'], '/') || !is_file($source . '/' . $metadata['entry'])) fail("invalid extension metadata: $name", 2);
+    $packageName = read_json($manifestFile)['name'] ?? null;
+    $installName = is_string($packageName) ? basename($packageName) : $name;
+    $target = vendor() . '/.arranger/extensions/' . $installName;
     rrm($target);
     $installation_succeeded = false;
     register_shutdown_function(static function () use (&$installation_succeeded, $target): void {
