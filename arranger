@@ -2191,16 +2191,14 @@ function extension_registry(): Arranger\Extension\CommandRegistry {
     $context = extension_context();
     $vendorRoot = vendor() . '/.arranger/extensions';
     $installedNames = [];
-    $manifests = glob($vendorRoot . '/*/composer.json') ?: [];
-    foreach (glob(BASE_PATH . '/extensions/*/composer.json') ?: [] as $manifest) $manifests[] = $manifest;
+    $manifests = glob(BASE_PATH . '/extensions/*/composer.json') ?: [];
+    foreach (glob($vendorRoot . '/*/composer.json') ?: [] as $manifest) $manifests[] = $manifest;
     foreach ($manifests as $manifestFile) {
         $packageRoot = dirname($manifestFile);
         $packageManifest = read_json($manifestFile);
         $metadata = $packageManifest['extra']['arranger']['extension'] ?? [];
         $packageName = $packageManifest['name'] ?? null;
         if (!is_string($packageName) || isset($installedNames[$packageName])) continue;
-        $isInstalled = str_starts_with($manifestFile, $vendorRoot . DIRECTORY_SEPARATOR);
-        if (!$isInstalled && is_dir($vendorRoot . '/' . basename($packageName))) continue;
         $entryName = $metadata['entry'] ?? null;
         if (!is_string($entryName) || str_contains($entryName, '..') || str_starts_with($entryName, '/')) continue;
         $entry = realpath($packageRoot . '/' . $entryName);
@@ -2280,6 +2278,7 @@ function install_extension(string $name): void {
 function print_extension_commands(string $namespace, Arranger\Extension\CommandRegistry $registry): void {
     $commands = array_filter($registry->commands(), static fn(array $entry, string $name): bool => str_starts_with($name, $namespace . ':'), ARRAY_FILTER_USE_BOTH);
     if (!$commands) { echo "No commands are registered for $namespace.\n"; return; }
+    echo "Commands in $namespace:\n";
     foreach ($commands as $commandName => $entry) {
         echo '  ' . c('36', substr($commandName, strlen($namespace) + 1)) . '  ' . c('90', $entry['definition']->description) . "\n";
     }
@@ -2294,7 +2293,6 @@ function extension_shell(?string $namespace): void {
             echo "Extensions: list, add <name>, or enter an extension name.\n";
             print_extensions();
         } else {
-            echo "Commands in $namespace:\n";
             print_extension_commands($namespace, $registry);
         }
         return;
@@ -2302,7 +2300,8 @@ function extension_shell(?string $namespace): void {
 
     echo $namespace === null
         ? "Arranger extensions. Type list, add <name>, or an extension name. Type :q or exit to leave.\n"
-        : "Arranger $namespace. Type a command, help, :q, or exit.\n";
+        : "Arranger $namespace. Commands are listed below. Type a command, list, help, or exit.\n";
+    if ($namespace !== null) print_extension_commands($namespace, $registry);
     while (true) {
         fwrite(STDOUT, c('36', ($namespace ?? 'extensions') . '> '));
         $input = fgets(STDIN);
@@ -2317,11 +2316,16 @@ function extension_shell(?string $namespace): void {
             if (isset(bundled_extensions()[$action])) { $namespace = $action; print_extension_commands($namespace, $registry); continue; }
             $commandName = $action;
         } else {
-            if (in_array($action, ['help', '?'], true)) { print_extension_commands($namespace, $registry); continue; }
+            if (in_array($action, ['list', 'help', '?'], true)) { print_extension_commands($namespace, $registry); continue; }
             $commandName = str_contains($action, ':') ? $action : $namespace . ':' . $action;
         }
         $entry = $registry->find($commandName);
-        if ($entry === null) { warn("unknown extension command: $commandName"); continue; }
+        if ($entry === null) {
+            warn("unknown extension command: $commandName");
+            if ($namespace !== null) print_extension_commands($namespace, $registry);
+            else echo "Choose list, add <name>, or an extension name. Type :q or exit to leave.\n";
+            continue;
+        }
         $status = execute_command_entry($entry, array_slice($parts, 1), extension_context());
         if ($status !== 0) warn("command $commandName exited with status $status");
     }

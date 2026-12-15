@@ -79,13 +79,13 @@ Arranger uses `composer.json` as its project manifest and writes a Composer-shap
 
 Create a starter project from Packagist or a Git repository with `php arranger create-project vendor/package [directory] [version]`. This operation enables transitive dependency downloads for the operation only.
 
-Run `php arranger extensions` for an interactive extension shell. Type `list`, `add deploy`, or `deploy` to enter that extension's shell; leave with `:q` or `exit`. `php arranger extensions list` and `php arranger extensions add deploy` work as direct commands too. In non-interactive use, `php arranger extensions deploy` prints the extension's commands instead of waiting for input. Extension entrypoints live under `vendor/.arranger/extensions/<package-name>`, are loaded on demand, and are excluded from the application's `vendor/autoload.php`.
+Run `php arranger extensions` for the interactive extension shell. Use `list`, `add <extension>`, or enter an extension namespace; leave with `:q` or `exit`. Extension entrypoints live under `vendor/.arranger/extensions/<package-name>`, load on demand, and stay out of the application's `vendor/autoload.php`.
 
 An extension manifest declares its entrypoint in `extra.arranger.extension`:
 
 ```json
 {
-  "name": "feluqa/arranger-deploy",
+  "name": "vendor/example-extension",
   "type": "arranger-extension",
   "extra": {
     "arranger": {
@@ -99,17 +99,17 @@ An extension entrypoint returns a command table keyed by the complete command na
 
 ```php
 return [
-    'deploy:check' => [
-        'description' => 'Check the deployment target',
+    'sample:check' => [
+        'description' => 'Check extension configuration',
         'execute' => static function (array $arguments, $context): int {
-            $context->info('Deployment target is ready.');
+            $context->info('Extension configuration is ready.');
             return 0;
         },
     ],
 ];
 ```
 
-The command key is used as-is, so `deploy:check` is invoked as `./arranger deploy:check`. Closures can call local helpers and use the injected context for project paths, console output, process execution, settings, and the Composer manifest. Arranger checks GitHub for a newer release on first use and then at the configured interval (12 hours by default); the check has a short timeout and its result is cached in Arranger's per-project cache.
+The command key is used as-is, so `sample:check` is invoked as `./arranger sample:check`. Closures can call local helpers and use the injected context for project paths, console output, process execution, settings, and the Composer manifest. Arranger checks GitHub for a newer release on first use and then at the configured interval (12 hours by default); the check has a short timeout and its result is cached in Arranger's per-project cache.
 
 `create-project` asks where to create the project when no directory is supplied. Confirm the current directory with `y`, choose the suggested package directory with `n`, or enter a directory name. Pass `.` explicitly for non-interactive creation in an empty current directory. Temporary files and staging directories live under `vendor/.arranger/tmp/`.
 

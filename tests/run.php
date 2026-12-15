@@ -154,22 +154,43 @@ try {
 declare(strict_types=1);
 $run_check = static function (array $arguments, $context): int { echo "dynamic extension\n"; return 0; };
 return [
-    'deploy:check' => ['description' => 'Dynamic extension command', 'execute' => $run_check],
+    'demo:check' => ['description' => 'Dynamic extension command', 'execute' => $run_check],
 ];
 PHP);
     [$status, $autoloadOutput, $autoloadError] = run_command([PHP_BINARY, $arranger, 'autoload'], $contractProject);
     check($status === 0, 'generate application autoloader with an installed extension');
     check(!str_contains((string) file_get_contents($contractProject . '/vendor/autoload.php'), '.arranger/extensions/deploy'), 'extension entry is excluded from vendor autoload');
-    [$status, $extensionOutput] = run_command([PHP_BINARY, $arranger, 'deploy:check'], $contractProject);
+    [$status, $extensionOutput] = run_command([PHP_BINARY, $arranger, 'demo:check'], $contractProject);
     check($status === 0 && str_contains($extensionOutput, 'dynamic extension'), 'load PHP-declared extension command on demand');
     [$status, $availableExtensions] = run_command([PHP_BINARY, $arranger, 'extensions', 'list'], $contractProject);
     check($status === 0 && str_contains($availableExtensions, 'deploy'), 'list bundled extensions');
-    [$status, $extensionShell] = run_command([PHP_BINARY, $arranger, 'extensions', 'deploy'], $contractProject);
+    [$status, $extensionShell] = run_command([PHP_BINARY, $arranger, 'extensions', 'demo'], $contractProject);
     check($status === 0 && str_contains($extensionShell, 'check') && !str_contains($extensionShell, 'usage:'), 'open an extension command shell without requiring install syntax');
     [$status, $extensionMenu] = run_command([PHP_BINARY, $arranger, 'extensions'], $contractProject);
     check($status === 0 && str_contains($extensionMenu, 'list, add <name>'), 'show extension menu for non-interactive use');
     [$status, $installOutput, $installError] = run_command([PHP_BINARY, $arranger, 'extensions', 'add', 'deploy'], $contractProject);
     check($status === 0 && is_file($contractProject . '/vendor/.arranger/extensions/arranger-deploy/composer.json'), 'install bundled extension via Arranger' . ($installError !== '' ? ": $installError" : ''));
+
+    $deployProject = $temporaryRoot . '/deploy-project';
+    make_directory($deployProject);
+    file_put_contents($deployProject . '/composer.json', '{}');
+    file_put_contents($deployProject . '/.gitignore', "vendor/\n");
+    [$status, $deployOutput, $deployError] = run_command([PHP_BINARY, $arranger, 'deploy:check'], $deployProject);
+    $deployConfigPath = $deployProject . '/arranger.deploy.json';
+    $deployConfig = json_decode((string) @file_get_contents($deployConfigPath), true);
+    $deployGitignore = (string) @file_get_contents($deployProject . '/.gitignore');
+    check($status !== 0 && is_array($deployConfig) && ($deployConfig['host'] ?? null) === 'your-server.example.com' && str_contains($deployOutput, 'Created arranger.deploy.json'), 'deploy creates its JSON placeholder configuration' . ($deployError !== '' ? ": $deployError" : ''));
+    check(str_contains($deployGitignore, "vendor/\n") && str_contains($deployGitignore, "/arranger.deploy.json\n"), 'deploy preserves .gitignore and ignores its private config');
+    $deployConfig['host'] = 'deploy.example.test';
+    $deployConfig['user'] = 'deployer';
+    $deployConfig['command'] = [PHP_BINARY, '-r', 'echo "deploy-ran";'];
+    file_put_contents($deployConfigPath, json_encode($deployConfig, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+    [$status, $deployOutput] = run_command([PHP_BINARY, $arranger, 'deploy:check'], $deployProject);
+    check($status === 0 && str_contains($deployOutput, 'deployer@deploy.example.test'), 'deploy check reads arranger.deploy.json');
+    check(substr_count((string) file_get_contents($deployProject . '/.gitignore'), '/arranger.deploy.json') === 1, 'deploy does not duplicate its .gitignore entry');
+    [$status, $deployOutput] = run_command([PHP_BINARY, $arranger, 'deploy:push'], $deployProject);
+    check($status === 0 && str_contains($deployOutput, 'deploy-ran'), 'deploy push runs the configured command');
+
     $invalidProject = $temporaryRoot . '/invalid-manifest';
     make_directory($invalidProject);
     file_put_contents($invalidProject . '/composer.json', '{"name": 17}');
