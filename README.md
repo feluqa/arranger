@@ -79,7 +79,7 @@ Arranger uses `composer.json` as its project manifest and writes a Composer-shap
 
 Create a starter project from Packagist or a Git repository with `php arranger create-project vendor/package [directory] [version]`. This operation enables transitive dependency downloads for the operation only.
 
-Run `php arranger extensions` for the interactive extension shell. Use `list`, `add <extension>`, or enter an extension namespace; leave with `:q` or `exit`. Extension entrypoints live under `vendor/.arranger/extensions/<package-name>`, load on demand, and stay out of the application's `vendor/autoload.php`.
+Run `php arranger extensions` for the interactive extension shell. Use `list`, `add <extension>`, or enter an extension namespace; leave with `:q` or `exit`. The catalog comes from the Arranger GitHub repository at the same release tag as the running CLI. `add` downloads that extension from that exact tag into `vendor/.arranger/extensions/<name>`. Extensions load on demand and stay out of the application's `vendor/autoload.php`; an untagged development build does not install extensions.
 
 An extension manifest declares its entrypoint in `extra.arranger.extension`:
 

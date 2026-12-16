@@ -2184,18 +2184,18 @@ function configured_vendor_path(): string {
     if (str_starts_with($vendorDirectory, '/') || preg_match('~^[A-Za-z]:[\\\\/]~', $vendorDirectory)) return $vendorDirectory;
     return rtrim($root, '/\\') . '/' . $vendorDirectory;
 }
-function extension_registry(): Arranger\Extension\CommandRegistry {
+function extension_registry(bool $refresh = false): Arranger\Extension\CommandRegistry {
     static $registry = null;
+    if ($refresh) $registry = null;
     if ($registry instanceof Arranger\Extension\CommandRegistry) return $registry;
     $registry = new Arranger\Extension\CommandRegistry();
     $context = extension_context();
     $vendorRoot = vendor() . '/.arranger/extensions';
     $installedNames = [];
-    $manifests = glob(BASE_PATH . '/extensions/*/composer.json') ?: [];
-    foreach (glob($vendorRoot . '/*/composer.json') ?: [] as $manifest) $manifests[] = $manifest;
-    foreach ($manifests as $manifestFile) {
+    foreach (glob($vendorRoot . '/*/composer.json') ?: [] as $manifestFile) {
         $packageRoot = dirname($manifestFile);
         $packageManifest = read_json($manifestFile);
+        if (($packageManifest['type'] ?? null) !== 'arranger-extension') continue;
         $metadata = $packageManifest['extra']['arranger']['extension'] ?? [];
         $packageName = $packageManifest['name'] ?? null;
         if (!is_string($packageName) || isset($installedNames[$packageName])) continue;
@@ -2229,50 +2229,142 @@ function execute_command_entry(array $entry, array $arguments, Arranger\Extensio
         : $handler($arguments, $context);
 }
 
-function bundled_extensions(): array {
-    $bundledRoot = BASE_PATH . '/extensions';
+function extension_release_ref(): string {
+    $version = preg_replace('~\\+modified$~', '', arranger_version()) ?? '';
+    if (!preg_match('~^v?\d+(?:\.\d+){1,3}$~i', $version)) {
+        fail('extensions are available only for a tagged Arranger release; install a release tag first');
+    }
+    return $version;
+}
+
+function encode_github_path(string $path): string {
+    $segments = explode('/', $path);
+    foreach ($segments as $index => $segment) $segments[$index] = rawurlencode($segment);
+    return implode('/', $segments);
+}
+
+function extension_github_json(string $url): array {
+    $response = fetch($url);
+    if ($response->body === null) {
+        $hint = $response->failure?->hint();
+        fail('cannot read the Arranger extension catalog from GitHub' . ($hint !== null ? ": $hint" : ''));
+    }
+    $data = json_decode($response->body, true);
+    if (!is_array($data)) fail('GitHub returned an invalid Arranger extension catalog');
+    if (!array_is_list($data)) fail('GitHub could not find the Arranger extension catalog: ' . (string) ($data['message'] ?? 'unexpected API response'));
+    return $data;
+}
+
+function release_extensions(bool $refresh = false): array {
+    static $catalog = null;
+    if ($refresh) $catalog = null;
+    if (is_array($catalog)) return $catalog;
+    $version = extension_release_ref();
+    $entries = extension_github_json('https://api.github.com/repos/feluqa/arranger/contents/extensions?ref=' . rawurlencode($version));
     $vendorRoot = vendor() . '/.arranger/extensions';
     $extensions = [];
-    foreach (glob($bundledRoot . '/*/composer.json') ?: [] as $manifestFile) {
-        $extensionName = basename(dirname($manifestFile));
-        $packageName = read_json($manifestFile)['name'] ?? null;
-        $installedDirectory = is_string($packageName) ? basename($packageName) : $extensionName;
-        $extensions[$extensionName] = ['path' => dirname($manifestFile), 'installed' => is_dir($vendorRoot . '/' . $installedDirectory)];
-    }
-    foreach (array_keys(extension_registry()->commands()) as $commandName) {
-        if (!str_contains($commandName, ':')) continue;
-        [$namespace] = explode(':', $commandName, 2);
-        $extensions[$namespace] ??= ['path' => null, 'installed' => true];
-        $extensions[$namespace]['installed'] = true;
+    foreach ($entries as $entry) {
+        if (!is_array($entry) || ($entry['type'] ?? null) !== 'dir' || !is_string($entry['name'] ?? null)) continue;
+        $name = $entry['name'];
+        if (!preg_match('~^[a-z0-9][a-z0-9_-]*$~', $name)) continue;
+        $manifestUrl = 'https://raw.githubusercontent.com/feluqa/arranger/' . rawurlencode($version)
+            . '/extensions/' . rawurlencode($name) . '/composer.json';
+        $response = fetch($manifestUrl);
+        if ($response->body === null) continue;
+        $manifest = json_decode($response->body, true);
+        if (!is_array($manifest) || ($manifest['type'] ?? null) !== 'arranger-extension' || !is_string($manifest['name'] ?? null)) continue;
+        $metadata = $manifest['extra']['arranger']['extension'] ?? null;
+        $entryFile = is_array($metadata) ? ($metadata['entry'] ?? null) : null;
+        if (!is_string($entryFile) || $entryFile === '' || str_contains($entryFile, '..') || str_contains($entryFile, '\\') || str_starts_with($entryFile, '/')) continue;
+        $extensions[$name] = [
+            'package' => $manifest['name'],
+            'version' => $version,
+            'installed' => is_file($vendorRoot . '/' . $name . '/composer.json'),
+        ];
     }
     ksort($extensions);
-    return $extensions;
+    return $catalog = $extensions;
 }
 
 function print_extensions(): void {
-    $extensions = bundled_extensions();
-    if (!$extensions) { echo "No extensions available.\n"; return; }
-    foreach ($extensions as $name => $extension) echo '  ' . $name . ($extension['installed'] ? ' (installed)' : ' (available)') . "\n";
+    $extensions = release_extensions();
+    if (!$extensions) { echo "No extensions available for Arranger " . extension_release_ref() . ".\n"; return; }
+    foreach ($extensions as $name => $extension) {
+        echo '  ' . $name . ($extension['installed'] ? ' (installed)' : ' (available)') . ' for Arranger ' . $extension['version'] . "\n";
+    }
+}
+
+function extension_is_installed(string $name): bool {
+    return is_file(vendor() . '/.arranger/extensions/' . $name . '/composer.json');
 }
 
 function install_extension(string $name): void {
     if (!preg_match('~^[a-z0-9][a-z0-9_-]*$~', $name)) fail("invalid extension name: $name", 2);
-    $source = BASE_PATH . '/extensions/' . $name;
-    $manifestFile = $source . '/composer.json';
-    if (!is_file($manifestFile)) fail("unknown bundled extension: $name", 2);
-    $metadata = read_json($manifestFile)['extra']['arranger']['extension'] ?? [];
-    if (!is_string($metadata['entry'] ?? null) || str_contains($metadata['entry'], '..') || str_starts_with($metadata['entry'], '/') || !is_file($source . '/' . $metadata['entry'])) fail("invalid extension metadata: $name", 2);
-    $packageName = read_json($manifestFile)['name'] ?? null;
-    $installName = is_string($packageName) ? basename($packageName) : $name;
-    $target = vendor() . '/.arranger/extensions/' . $installName;
-    rrm($target);
-    $installation_succeeded = false;
-    register_shutdown_function(static function () use (&$installation_succeeded, $target): void {
-        if (!$installation_succeeded) rrm($target);
-    });
-    copy_tree($source, $target);
-    $installation_succeeded = true;
-    ok("Installed extension $name");
+    $extensions = release_extensions();
+    if (!isset($extensions[$name])) fail("unknown extension '$name' in Arranger " . extension_release_ref(), 2);
+    $version = $extensions[$name]['version'];
+    $vendorRoot = vendor() . '/.arranger/extensions';
+    $temporaryRoot = vendor() . '/.arranger/tmp';
+    if (!is_dir($temporaryRoot) && !mkdir($temporaryRoot, 0777, true) && !is_dir($temporaryRoot)) fail("cannot create extension staging directory: $temporaryRoot");
+    $staging = $temporaryRoot . '/extension-' . $name . '-' . bin2hex(random_bytes(6));
+    if (!mkdir($staging, 0777, true)) fail("cannot create extension staging directory: $staging");
+    register_shutdown_function(static function () use ($staging): void { rrm($staging); });
+
+    $download_directory = null;
+    $download_directory = static function (string $remoteDirectory, string $localDirectory) use (&$download_directory, $name, $version): void {
+        $encodedDirectory = encode_github_path($remoteDirectory);
+        $url = 'https://api.github.com/repos/feluqa/arranger/contents/' . $encodedDirectory . '?ref=' . rawurlencode($version);
+        foreach (extension_github_json($url) as $entry) {
+            if (!is_array($entry) || !is_string($entry['name'] ?? null) || !is_string($entry['type'] ?? null)) continue;
+            $relativeName = $entry['name'];
+            if ($relativeName === '' || str_contains($relativeName, '/') || str_contains($relativeName, '\\') || in_array($relativeName, ['.', '..'], true)) {
+                fail("GitHub returned an unsafe path in extension '$name'");
+            }
+            $remotePath = $remoteDirectory . '/' . $relativeName;
+            $localPath = $localDirectory . '/' . $relativeName;
+            if ($entry['type'] === 'dir') {
+                if (!mkdir($localPath, 0777, true) && !is_dir($localPath)) fail("cannot create extension directory: $localPath");
+                $download_directory($remotePath, $localPath);
+                continue;
+            }
+            if ($entry['type'] !== 'file') fail("unsupported file type in extension '$name': {$entry['type']}");
+            $rawPath = encode_github_path($remotePath);
+            $response = fetch('https://raw.githubusercontent.com/feluqa/arranger/' . rawurlencode($version) . '/' . $rawPath);
+            if ($response->body === null) {
+                $hint = $response->failure?->hint();
+                fail("cannot download extension file $remotePath" . ($hint !== null ? ": $hint" : ''));
+            }
+            if (file_put_contents($localPath, $response->body, LOCK_EX) === false) fail("cannot write extension file: $localPath");
+        }
+    };
+    $download_directory('extensions/' . $name, $staging);
+
+    $manifestFile = $staging . '/composer.json';
+    if (!is_file($manifestFile)) fail("extension '$name' has no composer.json at Arranger $version");
+    $manifest = read_json($manifestFile);
+    $metadata = $manifest['extra']['arranger']['extension'] ?? [];
+    $entryFile = $metadata['entry'] ?? null;
+    if (($manifest['type'] ?? null) !== 'arranger-extension' || ($manifest['name'] ?? null) !== $extensions[$name]['package']
+        || !is_string($entryFile) || str_contains($entryFile, '..') || str_contains($entryFile, '\\')
+        || str_starts_with($entryFile, '/') || !is_file($staging . '/' . $entryFile)) {
+        fail("invalid extension manifest for '$name' at Arranger $version");
+    }
+
+    $target = $vendorRoot . '/' . $name;
+    if (!is_dir($vendorRoot) && !mkdir($vendorRoot, 0777, true) && !is_dir($vendorRoot)) fail("cannot create extension directory: $vendorRoot");
+    $backup = null;
+    if (file_exists($target)) {
+        $backup = $temporaryRoot . '/extension-' . $name . '-previous-' . bin2hex(random_bytes(6));
+        if (!rename($target, $backup)) fail("cannot stage the previously installed extension: $target");
+    }
+    if (!rename($staging, $target)) {
+        if ($backup !== null) @rename($backup, $target);
+        fail("cannot install extension: $target");
+    }
+    if ($backup !== null) rrm($backup);
+    extension_registry(true);
+    release_extensions(true);
+    ok("Installed extension $name from Arranger $version");
 }
 
 function print_extension_commands(string $namespace, Arranger\Extension\CommandRegistry $registry): void {
@@ -2287,7 +2379,12 @@ function print_extension_commands(string $namespace, Arranger\Extension\CommandR
 function extension_shell(?string $namespace): void {
     $interactive = function_exists('stream_isatty') && stream_isatty(STDIN);
     $registry = extension_registry();
-    if ($namespace !== null && !isset(bundled_extensions()[$namespace])) fail("unknown extension: $namespace", 2);
+    if ($namespace !== null && !extension_is_installed($namespace)) {
+        $extensions = release_extensions();
+        if (!isset($extensions[$namespace])) fail("unknown extension: $namespace", 2);
+        echo "Extension $namespace is available for Arranger {$extensions[$namespace]['version']}. Install it with: arranger extensions add $namespace\n";
+        return;
+    }
     if (!$interactive) {
         if ($namespace === null) {
             echo "Extensions: list, add <name>, or enter an extension name.\n";
@@ -2313,7 +2410,16 @@ function extension_shell(?string $namespace): void {
         if ($namespace === null) {
             if ($action === 'list') { print_extensions(); continue; }
             if ($action === 'add' && isset($parts[1])) { install_extension($parts[1]); continue; }
-            if (isset(bundled_extensions()[$action])) { $namespace = $action; print_extension_commands($namespace, $registry); continue; }
+            $extensions = release_extensions();
+            if (isset($extensions[$action])) {
+                if (!$extensions[$action]['installed']) {
+                    echo "Install it first with: arranger extensions add $action\n";
+                    continue;
+                }
+                $namespace = $action;
+                print_extension_commands($namespace, $registry);
+                continue;
+            }
             $commandName = $action;
         } else {
             if (in_array($action, ['list', 'help', '?'], true)) { print_extension_commands($namespace, $registry); continue; }
@@ -2974,7 +3080,19 @@ function help_detail(string $label, string $value, int $width = 18): void {
 }
 
 function cmd_help(Arranger\Extension\CommandRegistry $registry): void {
-    echo c('1;34', 'ARRANGER') . '  ' . c('90', 'The Lightweight Explicit Dependency Manager for PHP') . "\n\n" . c('1', 'COMMANDS') . "\n";
+	$startYear = 2026;
+	$currentYear = (int) date('Y');
+	$yearRange = $currentYear > $startYear
+    ? "{$startYear} - {$currentYear}"
+    : (string) $startYear;
+
+	$header = '//> This file is part of Feluqa.' . "\n"
+    . "//> (c) {$yearRange} Numerimondes, El Moumen Yassine" . "\n"
+    . '//> Yassine El Moumen <yassine@numerimondes.com> | <yassine@feluqa.com>' . "\n"
+    . '//> For the full copyright and license information, please view the LICENSE' . "\n"
+    . '//> file that was distributed with this source code.';
+
+	echo c('1;34', 'ARRANGER') . '  ' . c('90', 'The Lightweight Explicit Dependency Manager for PHP' . "\n\n" . $header) . "\n\n" . c('1', 'COMMANDS') . "\n";
     $commands = array_values($registry->commands());
     $usageWidth = 0;
     foreach ($commands as $entry) $usageWidth = max($usageWidth, strlen($entry['definition']->usage));
@@ -3032,7 +3150,7 @@ if ($commandEntry !== null) {
     $extension_namespace = null;
     if (str_ends_with($cmd, ':')) $extension_namespace = substr($cmd, 0, -1);
     elseif (!str_contains($cmd, ':')) $extension_namespace = $cmd;
-    if ($extension_namespace !== null && isset(bundled_extensions()[$extension_namespace])) {
+    if ($extension_namespace !== null && extension_is_installed($extension_namespace)) {
         extension_shell($extension_namespace);
     } else {
         $all = scripts(); // shortcut: "arranger test" == "run test"
