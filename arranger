@@ -2239,6 +2239,22 @@ function bundled_extensions(): array {
         $installedDirectory = is_string($packageName) ? basename($packageName) : $extensionName;
         $extensions[$extensionName] = ['path' => dirname($manifestFile), 'installed' => is_dir($vendorRoot . '/' . $installedDirectory)];
     }
+    $version = preg_replace('~\\+modified$~', '', arranger_version()) ?? '';
+    if (preg_match('~^v?\\d+(?:\\.\\d+){1,3}$~i', $version)) {
+        $response = fetch('https://api.github.com/repos/feluqa/arranger/contents/extensions?ref=' . rawurlencode($version));
+        if ($response->body !== null) {
+            $entries = json_decode($response->body, true);
+            if (is_array($entries) && array_is_list($entries)) foreach ($entries as $entry) {
+                if (!is_array($entry) || ($entry['type'] ?? null) !== 'dir' || !is_string($entry['name'] ?? null) || !preg_match('~^[a-z0-9][a-z0-9_-]*$~', $entry['name'])) continue;
+                $name = $entry['name'];
+                $manifestResponse = fetch('https://raw.githubusercontent.com/feluqa/arranger/' . rawurlencode($version) . '/extensions/' . rawurlencode($name) . '/composer.json');
+                $manifest = $manifestResponse->body !== null ? json_decode($manifestResponse->body, true) : null;
+                if (!is_array($manifest) || ($manifest['type'] ?? null) !== 'arranger-extension' || !is_string($manifest['name'] ?? null)) continue;
+                $installName = basename($manifest['name']);
+                $extensions[$name] = ['path' => null, 'installed' => is_dir($vendorRoot . '/' . $installName), 'package' => $manifest['name'], 'version' => $version];
+            }
+        }
+    }
     foreach (array_keys(extension_registry()->commands()) as $commandName) {
         if (!str_contains($commandName, ':')) continue;
         [$namespace] = explode(':', $commandName, 2);
@@ -2259,7 +2275,32 @@ function install_extension(string $name): void {
     if (!preg_match('~^[a-z0-9][a-z0-9_-]*$~', $name)) fail("invalid extension name: $name", 2);
     $source = BASE_PATH . '/extensions/' . $name;
     $manifestFile = $source . '/composer.json';
-    if (!is_file($manifestFile)) fail("unknown bundled extension: $name", 2);
+    $temporaryRoot = vendor() . '/.arranger/tmp';
+    if (!is_file($manifestFile)) {
+        $available = bundled_extensions();
+        if (!isset($available[$name]) || !isset($available[$name]['version'])) fail("unknown bundled extension: $name", 2);
+        $version = $available[$name]['version'];
+        $treeResponse = fetch('https://api.github.com/repos/feluqa/arranger/git/trees/' . rawurlencode($version) . '?recursive=1');
+        if ($treeResponse->body === null) fail("cannot read extension files from GitHub for Arranger $version");
+        $tree = json_decode($treeResponse->body, true);
+        if (!is_array($tree['tree'] ?? null)) fail('GitHub returned an invalid Arranger file list');
+        if (!is_dir($temporaryRoot) && !mkdir($temporaryRoot, 0777, true) && !is_dir($temporaryRoot)) fail("cannot create extension staging directory: $temporaryRoot");
+        $source = $temporaryRoot . '/extension-' . $name . '-' . bin2hex(random_bytes(6));
+        if (!mkdir($source, 0777, true)) fail("cannot create extension staging directory: $source");
+        register_shutdown_function(static function () use ($source): void { rrm($source); });
+        foreach ($tree['tree'] as $item) {
+            $path = $item['path'] ?? null;
+            if (!is_string($path) || !str_starts_with($path, 'extensions/' . $name . '/') || ($item['type'] ?? null) !== 'blob') continue;
+            $relative = substr($path, strlen('extensions/' . $name . '/'));
+            if ($relative === '' || str_contains($relative, '..') || str_contains($relative, '\\')) continue;
+            $destination = $source . '/' . $relative;
+            if (!is_dir(dirname($destination)) && !mkdir(dirname($destination), 0777, true) && !is_dir(dirname($destination))) fail("cannot create extension directory: " . dirname($destination));
+            $download = fetch('https://raw.githubusercontent.com/feluqa/arranger/' . rawurlencode($version) . '/' . implode('/', array_map('rawurlencode', explode('/', $path))));
+            if ($download->body === null || file_put_contents($destination, $download->body, LOCK_EX) === false) fail("cannot download extension file: $path");
+        }
+        $manifestFile = $source . '/composer.json';
+    }
+    if (!is_file($manifestFile)) fail("extension '$name' has no composer.json in its source");
     $metadata = read_json($manifestFile)['extra']['arranger']['extension'] ?? [];
     if (!is_string($metadata['entry'] ?? null) || str_contains($metadata['entry'], '..') || str_starts_with($metadata['entry'], '/') || !is_file($source . '/' . $metadata['entry'])) fail("invalid extension metadata: $name", 2);
     $packageName = read_json($manifestFile)['name'] ?? null;
